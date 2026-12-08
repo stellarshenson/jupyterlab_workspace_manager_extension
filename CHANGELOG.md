@@ -2,6 +2,21 @@
 
 <!-- <START NEW CHANGELOG ENTRY> -->
 
+## [1.0.23] - 2026-12-08
+
+### Added
+
+- `jupyterlab-workspace terminals kill --detached` shuts down every running terminal no saved workspace holds, hidden workspaces included; it prints what it would kill and needs `--yes` (ACC-CLI-334-DETACHED-KILL)
+- `jupyterlab-workspace kernels kill --detached` kills every kernel no saved workspace holds whose execution state is idle; each selected kernel is re-read immediately before its DELETE and one that is no longer idle is kept and printed as `kept kernel <id>: <state>`; it prints what it would kill and needs `--yes` (ACC-CLI-334-DETACHED-KILL)
+
+### Changed
+
+- The `jupyterlab-workspace` top-level help, both `kill` help texts and the shipped agent skill name windows and the detached commands; a name or `--all` together with `--detached` exits 2 (ACC-CLI-177, ACC-CLI-178)
+
+### Fixed
+
+- The `describe` counts hold a kernel only when its session type and path match a saved notebook or console tab, so a console on a notebook's path no longer counts as held
+
 ## [1.0.22] - 2026-12-08
 
 ### Changed

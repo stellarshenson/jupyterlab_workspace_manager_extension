@@ -82,6 +82,8 @@ class FakeLab:
         self.sessions = json.loads(json.dumps(list(sessions)))
         # the extension's kernels route; None when the server extension is absent, so it answers 404
         self.usage = json.loads(json.dumps(usage)) if usage is not None else None
+        # per-kernel GET views that override the listed model, for a state changed since the list
+        self.kernel_views = {}
         self.calls = []
         # the switch requests the CLI posted, as the panel would read them
         self.switches = []
@@ -132,6 +134,14 @@ class FakeLab:
             return json.loads(json.dumps(self.usage))
         if path == '/api/kernels' and method == 'GET':
             return json.loads(json.dumps(self.kernels))
+        if path.startswith('/api/kernels/') and method == 'GET':
+            kernel_id = urllib.parse.unquote(tail)
+            kernel = self.kernel_views.get(kernel_id) or next(
+                (item for item in self.kernels if item['id'] == kernel_id), None
+            )
+            if kernel is None:
+                raise cli.CLIError(f'GET {path} failed: 404 Not Found')
+            return json.loads(json.dumps(kernel))
         if path.startswith('/api/kernels/') and method == 'DELETE':
             kernel_id = urllib.parse.unquote(tail)
             self.kernels = [item for item in self.kernels if item['id'] != kernel_id]
@@ -827,6 +837,184 @@ def test_kernels_kill_needs_an_id_or_all(lab):
     with pytest.raises(SystemExit) as usage:
         run('kernels', 'kill')
     assert usage.value.code == 2
+
+
+# --- ACC-CLI-334-DETACHED-KILL: the detached cleaning -----------------------
+
+
+def detached_terminal_lab():
+    return FakeLab(
+        workspaces=[
+            workspace('held', keys=['terminal:1']),
+            workspace('hidden', keys=['terminal:3']),
+        ],
+        records={'hidden': {'hidden': True}},
+        terminals=[{'name': '1'}, {'name': '2'}, {'name': '3'}],
+    )
+
+
+def detached_kernel_lab():
+    return FakeLab(
+        workspaces=[
+            workspace('held', keys=['notebook:held.ipynb']),
+            workspace('hidden', keys=['notebook:hid.ipynb']),
+        ],
+        records={'hidden': {'hidden': True}},
+        kernels=[
+            {'id': 'held-k', 'name': 'python3', 'execution_state': 'idle'},
+            {'id': 'hid-k', 'name': 'python3', 'execution_state': 'idle'},
+            {'id': 'free-k', 'name': 'python3', 'execution_state': 'idle'},
+            {'id': 'busy-k', 'name': 'python3', 'execution_state': 'busy'},
+        ],
+        sessions=[session('held.ipynb', kernel='held-k'), session('hid.ipynb', kernel='hid-k')],
+    )
+
+
+def test_terminals_kill_detached_lists_only_unheld_names_and_needs_yes(lab, capsys):
+    """ACC-CLI-334-DETACHED-KILL: the dry run lists only the terminals no saved workspace holds and kills none."""
+    lab.__dict__.update(detached_terminal_lab().__dict__)
+    assert run('terminals', 'kill', '--detached') == 1
+    stdout, stderr = out(capsys)
+    assert 'would kill terminal 2' in stdout
+    assert 'would kill terminal 1' not in stdout
+    assert 'would kill terminal 3' not in stdout
+    assert 'nothing was killed; run again with --yes' in stderr
+    assert lab.methods('DELETE') == []
+
+
+def test_terminals_kill_detached_with_yes_deletes_exactly_them(lab, capsys):
+    """ACC-CLI-334-DETACHED-KILL: --yes deletes exactly the detached terminals, a held and a hidden-held one included in the survivors."""
+    lab.__dict__.update(detached_terminal_lab().__dict__)
+    assert run('terminals', 'kill', '--detached', '--yes') == 0
+    assert [call['path'] for call in lab.methods('DELETE')] == ['/api/terminals/2']
+    assert 'killed terminal 2' in out(capsys)[0]
+    assert sorted(item['name'] for item in lab.terminals) == ['1', '3']
+
+
+def test_terminals_kill_detached_a_hidden_workspace_still_holds(lab, capsys):
+    """ACC-CLI-334-DETACHED-KILL: a terminal saved in a hidden workspace is held, not detached."""
+    lab.__dict__.update(detached_terminal_lab().__dict__)
+    assert run('terminals', 'kill', '--detached', '--yes') == 0
+    assert [item['name'] for item in lab.terminals] == ['1', '3']
+    assert 'would kill terminal 3' not in out(capsys)[0]
+    assert 'killed terminal 3' not in out(capsys)[0]
+
+
+def test_terminals_kill_detached_with_a_name_or_all_is_a_usage_error(lab, capsys):
+    """ACC-CLI-334-DETACHED-KILL: --detached together with a name or --all is a usage error, exit 2."""
+    for extra in ('1', '--all'):
+        with pytest.raises(SystemExit) as usage:
+            run('terminals', 'kill', '--detached', extra)
+        assert usage.value.code == 2
+        assert 'give a terminal name, --all or --detached' in out(capsys)[1]
+
+
+def test_terminals_kill_detached_with_no_matches_exits_zero(lab, capsys):
+    """ACC-CLI-334-DETACHED-KILL: when every running terminal is held, the command reports none and exits 0."""
+    lab.workspaces = [workspace('held', keys=['terminal:1', 'terminal:2'])]
+    lab.terminals = [{'name': '1'}, {'name': '2'}]
+    assert run('terminals', 'kill', '--detached') == 0
+    assert out(capsys)[0].strip() == 'no detached terminals'
+    assert lab.methods('DELETE') == []
+
+
+def test_kernels_kill_detached_selects_only_the_detached_idle_kernel_and_needs_yes(lab, capsys):
+    """ACC-CLI-334-DETACHED-KILL: the dry run lists only the idle kernel no saved workspace holds; a held idle and a detached busy kernel stay."""
+    lab.__dict__.update(detached_kernel_lab().__dict__)
+    assert run('kernels', 'kill', '--detached') == 1
+    stdout, stderr = out(capsys)
+    assert 'would kill kernel free-k' in stdout
+    for kernel_id in ('held-k', 'hid-k', 'busy-k'):
+        assert kernel_id not in stdout
+    assert 'nothing was killed; run again with --yes' in stderr
+    assert lab.methods('DELETE') == []
+
+
+def test_kernels_kill_detached_with_yes_kills_exactly_them(lab, capsys):
+    """ACC-CLI-334-DETACHED-KILL: --yes deletes exactly the idle detached kernel; the held and the busy kernels survive."""
+    lab.__dict__.update(detached_kernel_lab().__dict__)
+    assert run('kernels', 'kill', '--detached', '--yes') == 0
+    assert [call['path'] for call in lab.methods('DELETE')] == ['/api/kernels/free-k']
+    assert 'killed kernel free-k' in out(capsys)[0]
+    assert sorted(item['id'] for item in lab.kernels) == ['busy-k', 'held-k', 'hid-k']
+
+
+def test_kernels_kill_detached_with_yes_keeps_a_kernel_the_re_read_finds_busy(lab, capsys):
+    """ACC-CLI-334-DETACHED-KILL: the re-read before each DELETE keeps a kernel that turned busy after the list, without a DELETE."""
+    lab.__dict__.update(detached_kernel_lab().__dict__)
+    lab.kernel_views = {'free-k': {'id': 'free-k', 'name': 'python3', 'execution_state': 'busy'}}
+    assert run('kernels', 'kill', '--detached', '--yes') == 0
+    assert lab.methods('DELETE') == []
+    assert 'kept kernel free-k: busy' in out(capsys)[0]
+    assert 'killed kernel free-k' not in out(capsys)[0]
+
+
+def test_kernels_kill_detached_a_console_session_does_not_hold_a_notebook_key(lab, capsys):
+    """ACC-CLI-334-DETACHED-KILL: the saved kind must match the session type, so a console session on a notebook-saved path is detached, listed and killed."""
+    lab.workspaces = [workspace('held', keys=['notebook:a.ipynb'])]
+    lab.kernels = [{'id': 'console-k', 'name': 'python3', 'execution_state': 'idle'}]
+    lab.sessions = [session('a.ipynb', kernel='console-k', kind='console')]
+    assert run('kernels', 'kill', '--detached') == 1
+    stdout, stderr = out(capsys)
+    assert 'would kill kernel console-k' in stdout
+    assert 'nothing was killed; run again with --yes' in stderr
+    assert lab.methods('DELETE') == []
+    assert run('kernels', 'kill', '--detached', '--yes') == 0
+    assert [call['path'] for call in lab.methods('DELETE')] == ['/api/kernels/console-k']
+    assert 'killed kernel console-k' in out(capsys)[0]
+    assert lab.kernels == []
+
+
+def test_kernels_kill_detached_a_hidden_workspace_still_holds(lab, capsys):
+    """ACC-CLI-334-DETACHED-KILL: a session whose path a hidden workspace saves holds its kernel, so the kernel stays."""
+    lab.__dict__.update(detached_kernel_lab().__dict__)
+    assert run('kernels', 'kill', '--detached', '--yes') == 0
+    assert 'hid-k' in [item['id'] for item in lab.kernels]
+    stdout = out(capsys)[0]
+    assert 'hid-k' not in stdout
+
+
+def test_kernels_kill_detached_with_an_id_or_all_is_a_usage_error(lab, capsys):
+    """ACC-CLI-334-DETACHED-KILL: --detached together with an id or --all is a usage error, exit 2."""
+    for extra in ('free-k', '--all'):
+        with pytest.raises(SystemExit) as usage:
+            run('kernels', 'kill', '--detached', extra)
+        assert usage.value.code == 2
+        assert 'give a kernel id, --all or --detached' in out(capsys)[1]
+
+
+def test_kernels_kill_detached_with_no_matches_exits_zero(lab, capsys):
+    """ACC-CLI-334-DETACHED-KILL: an idle held kernel and a busy detached one leave nothing to kill; exit 0."""
+    lab.workspaces = [workspace('held', keys=['notebook:a.ipynb'])]
+    lab.kernels = [
+        {'id': 'k1', 'name': 'python3', 'execution_state': 'idle'},
+        {'id': 'k2', 'name': 'python3', 'execution_state': 'busy'},
+    ]
+    lab.sessions = [session('a.ipynb', kernel='k1')]
+    assert run('kernels', 'kill', '--detached') == 0
+    assert out(capsys)[0].strip() == 'no idle detached kernels'
+    assert lab.methods('DELETE') == []
+
+
+def test_kill_help_and_the_skill_state_the_detached_rule(monkeypatch, capsys):
+    """ACC-CLI-334-DETACHED-KILL: both kill helps and the skill say a detached item is one no saved workspace holds."""
+    monkeypatch.setenv('PYTHON_COLORS', '0')
+    with pytest.raises(SystemExit) as helped:
+        run('terminals', 'kill', '--help')
+    assert helped.value.code == 0
+    terminals_help = ' '.join(capsys.readouterr().out.split())
+    assert 'no saved workspace holds' in terminals_help
+    with pytest.raises(SystemExit) as helped:
+        run('kernels', 'kill', '--help')
+    assert helped.value.code == 0
+    kernels_help = ' '.join(capsys.readouterr().out.split())
+    assert 'no saved workspace holds' in kernels_help
+    assert 'execution state is idle' in kernels_help
+    skill = SKILL.read_text(encoding='utf-8')
+    assert 'no saved workspace holds' in skill
+    lines = skill.splitlines()
+    end = lines.index('---', 1)
+    assert len([line for line in lines[end + 1:] if line.strip()]) < 30
 
 
 # --- ACC-CLI-217-KERNEL-USAGE: memory and CPU from the extension's route ---

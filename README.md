@@ -58,7 +58,7 @@ pip install jupyterlab-workspace-manager-extension
 
 ## Command line
 
-`jupyterlab-workspace` manages a running lab from a shell: `workspaces list`, `add`, `open`, `describe`, `remove`, `clean` and `switch`, `tabs list` and `tabs activate`, `windows list`, and `terminals` and `kernels`, each with `list` and `kill`.
+`jupyterlab-workspace` manages a running lab from a shell: `workspaces list`, `add`, `open`, `describe`, `remove`, `clean` and `switch`, `tabs list` and `tabs activate`, `windows list`, and `terminals` and `kernels`, each with `list` and `kill`; a kill takes a name or id, `--all`, or `--detached`, where `--all` and `--detached` print what they would kill and need `--yes`, and `--detached` selects what no saved workspace holds, for kernels only while idle, with each kernel re-read immediately before its DELETE.
 
 Run `jupyterlab-workspace --help` for the commands, the environment variables that name the lab, and the exit codes.
 

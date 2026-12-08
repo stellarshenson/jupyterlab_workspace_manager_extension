@@ -267,18 +267,40 @@ def _counts(workspace, sessions, running):
     A tab is a document or a terminal tab, never a Launcher; a terminal counts only while it runs.
     """
     keys = _layout_keys(workspace)
-    terminals = {key.split(':', 1)[1] for key in keys if key.startswith('terminal:')} & running
-    paths = {key.split(':', 1)[1] for key in keys if key.startswith(('notebook:', 'console:'))}
-    kernels = {
-        session['kernel']['id']
-        for session in sessions
-        if session.get('path') in paths
-        and session.get('type') in ('notebook', 'console')
-        and (session.get('kernel') or {}).get('id')
-    }
+    terminals = _held_terminal_names(keys) & running
+    kernels = _held_kernels(keys, sessions)
     # a Launcher is no item, as on the card (ACC-ACCORD-300-NO-LAUNCHER)
     documents = {key for key in keys if not key.startswith(('terminal:', 'launcher:'))}
     return len(documents) + len(terminals), len(terminals), len(kernels)
+
+
+def _held_terminal_names(keys):
+    """The terminal names the layout keys hold."""
+    return {key.split(':', 1)[1] for key in keys if key.startswith('terminal:')}
+
+
+def _held_kernels(keys, sessions):
+    """The kernel ids the layout keys hold: a notebook or console session whose type and path pair is one of them."""
+    saved = {
+        (key.split(':', 1)[0], key.split(':', 1)[1])
+        for key in keys
+        if key.startswith(('notebook:', 'console:'))
+    }
+    return {
+        session['kernel']['id']
+        for session in sessions
+        if (session.get('type'), session.get('path')) in saved
+        and (session.get('kernel') or {}).get('id')
+    }
+
+
+def _held_kernel_ids(base, token, sessions):
+    """Every kernel id a saved workspace holds, a hidden workspace included."""
+    return {
+        kernel_id
+        for workspace in _workspaces(base, token)
+        for kernel_id in _held_kernels(_layout_keys(workspace), sessions)
+    }
 
 
 def _age_days(workspace):
@@ -461,6 +483,15 @@ def _running(base, token):
     return {item.get('name') for item in _terminals(base, token)}
 
 
+def _held_terminals(base, token):
+    """Every terminal name a saved workspace holds, a hidden workspace included."""
+    return {
+        name
+        for workspace in _workspaces(base, token)
+        for name in _held_terminal_names(_layout_keys(workspace))
+    }
+
+
 def _cmd_terminals_list(args, base, token):
     rows = [
         {'name': item.get('name', ''), 'process': item.get('process') or '', 'last_activity': item.get('last_activity', '')}
@@ -473,8 +504,24 @@ def _cmd_terminals_list(args, base, token):
 
 
 def _cmd_terminals_kill(args, base, token):
-    if bool(args.name) == bool(args.all):
-        args.parser.error('give a terminal name or --all')
+    chosen = sum(1 for used in (args.name is not None, args.all, args.detached) if used)
+    if chosen != 1:
+        args.parser.error('give a terminal name, --all or --detached')
+    if args.detached:
+        held = _held_terminals(base, token)
+        names = [item['name'] for item in _terminals(base, token) if item['name'] not in held]
+        if not names:
+            print('no detached terminals')
+            return
+        for name in names:
+            if args.yes:
+                _request(base, token, 'DELETE', f'/api/terminals/{urllib.parse.quote(name, safe="")}')
+                print(f'killed terminal {name}')
+            else:
+                print(f'would kill terminal {name}')
+        if not args.yes:
+            raise CLIError('nothing was killed; run again with --yes')
+        return
     if args.all:
         names = [item['name'] for item in _terminals(base, token)]
         if not names:
@@ -554,8 +601,37 @@ def _cmd_kernels_list(args, base, token):
 
 
 def _cmd_kernels_kill(args, base, token):
-    if bool(args.id) == bool(args.all):
-        args.parser.error('give a kernel id or --all')
+    chosen = sum(1 for used in (args.id is not None, args.all, args.detached) if used)
+    if chosen != 1:
+        args.parser.error('give a kernel id, --all or --detached')
+    if args.detached:
+        kernels = _request(base, token, 'GET', '/api/kernels') or []
+        sessions = _request(base, token, 'GET', '/api/sessions') or []
+        held = _held_kernel_ids(base, token, sessions)
+        ids = [
+            kernel['id']
+            for kernel in kernels
+            if kernel.get('id') and kernel.get('id') not in held and kernel.get('execution_state') == 'idle'
+        ]
+        if not ids:
+            print('no idle detached kernels')
+            return
+        for kernel_id in ids:
+            if args.yes:
+                kernel = (
+                    _request(base, token, 'GET', f'/api/kernels/{urllib.parse.quote(kernel_id, safe="")}') or {}
+                )
+                state = kernel.get('execution_state')
+                if state != 'idle':
+                    print(f'kept kernel {kernel_id}: {state or "unknown"}')
+                    continue
+                _request(base, token, 'DELETE', f'/api/kernels/{urllib.parse.quote(kernel_id, safe="")}')
+                print(f'killed kernel {kernel_id}')
+            else:
+                print(f'would kill kernel {kernel_id}')
+        if not args.yes:
+            raise CLIError('nothing was killed; run again with --yes')
+        return
     ids = [row['id'] for row in _kernel_rows(base, token)] if args.all else [_name(args.id)]
     if not ids:
         print('no kernels')
@@ -650,7 +726,7 @@ def _examples(text):
 def _parser():
     parser = argparse.ArgumentParser(
         prog='jupyterlab-workspace',
-        description='Manage the workspaces, tabs, terminals and kernels of a running JupyterLab.',
+        description='Manage the workspaces, tabs, terminals, kernels and windows of a running JupyterLab.',
         epilog=ENVIRONMENT,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -799,17 +875,25 @@ def _parser():
 
     p = ts.add_parser(
         'kill',
-        help='shut down one terminal, or every terminal with --all',
-        description='Shut down the named terminal, or every terminal with --all. --all prints what '
-        'it would kill and needs --yes. Cannot be undone.',
+        help='shut down one terminal, every terminal with --all, or every detached terminal',
+        description='Shut down the named terminal, every terminal with --all, or every terminal '
+        'with --detached: a terminal no saved workspace holds, a hidden workspace included. '
+        '--all and --detached print what they would kill and need --yes. Cannot be undone.',
         epilog=_examples(
-            '  jupyterlab-workspace terminals kill 1\n  jupyterlab-workspace terminals kill --all --yes'
+            '  jupyterlab-workspace terminals kill 1\n'
+            '  jupyterlab-workspace terminals kill --all --yes\n'
+            '  jupyterlab-workspace terminals kill --detached --yes'
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument('name', nargs='?', help='the terminal name')
     p.add_argument('--all', action='store_true', help='kill every terminal; needs --yes')
-    p.add_argument('--yes', action='store_true', help='kill them; without this --all lists and refuses')
+    p.add_argument(
+        '--detached',
+        action='store_true',
+        help='kill every terminal that no saved workspace holds; needs --yes',
+    )
+    p.add_argument('--yes', action='store_true', help='kill them; without this --all and --detached list and refuse')
     p.set_defaults(handler=_cmd_terminals_kill, parser=p)
 
     kernels = groups.add_parser(
@@ -833,17 +917,28 @@ def _parser():
 
     p = ks.add_parser(
         'kill',
-        help='shut down one kernel, or every kernel with --all',
-        description='Shut down the kernel with the given id, or every kernel with --all. --all '
-        'prints what it would kill and needs --yes. Cannot be undone.',
+        help='shut down one kernel, every kernel with --all, or every idle detached kernel',
+        description='Shut down the kernel with the given id, every kernel with --all, or every '
+        'kernel with --detached: one no saved workspace holds whose execution state is idle; a '
+        'busy or starting detached kernel stays. Each selected kernel is re-read immediately '
+        'before its DELETE, and one that is no longer idle is kept, reported as kept kernel '
+        '<id>: <state>. --all and --detached print what they would kill and need --yes. Cannot '
+        'be undone.',
         epilog=_examples(
-            '  jupyterlab-workspace kernels kill 5c9d-...\n  jupyterlab-workspace kernels kill --all --yes'
+            '  jupyterlab-workspace kernels kill 5c9d-...\n'
+            '  jupyterlab-workspace kernels kill --all --yes\n'
+            '  jupyterlab-workspace kernels kill --detached --yes'
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument('id', nargs='?', help='the kernel id')
     p.add_argument('--all', action='store_true', help='kill every kernel; needs --yes')
-    p.add_argument('--yes', action='store_true', help='kill them; without this --all lists and refuses')
+    p.add_argument(
+        '--detached',
+        action='store_true',
+        help='kill every idle kernel that no saved workspace holds, re-reading each before its DELETE; needs --yes',
+    )
+    p.add_argument('--yes', action='store_true', help='kill them; without this --all and --detached list and refuse')
     p.set_defaults(handler=_cmd_kernels_kill, parser=p)
 
     tabs = groups.add_parser(
