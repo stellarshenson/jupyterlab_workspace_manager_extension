@@ -905,6 +905,91 @@ describe('panel', () => {
     ).toBeNull();
   });
 
+  it('ACC-ACCORD-16-ROTATION: the load gives a workspace without a colour the colour after the last given, skipping the colour of the card before it, and a stored colour stays', async () => {
+    const server = standard();
+    server.workspaces.push(workspace('auto-5', 60));
+    server.workspaces.push(workspace('auto-7', 30));
+    server.records = {
+      '/last-colour': 'sky',
+      'auto-5': { colour: 'sky', position: 0 },
+      'auto-6': { colour: 'lavender', position: 1 }
+    };
+    const { panel } = await mount(server);
+    // auto-7 sorts after auto-6, so its card takes the colour after sky that
+    // is not its neighbour's lavender: rose
+    expect(order(panel)).toEqual(['auto-5', 'auto-6', 'auto-7', 'default']);
+    expect(server.records['auto-7'].colour).toBe('rose');
+    expect(server.records['auto-7'].colour).not.toBe('lavender');
+    expect(card(panel, 'w:auto-7').classList.contains('jp-mod-rose')).toBe(
+      true
+    );
+    expect(card(panel, 'w:auto-7').classList.contains('jp-mod-lavender')).toBe(
+      false
+    );
+    // the stored colours of the cards before it stay
+    expect(server.records['auto-5'].colour).toBe('sky');
+    expect(server.records['auto-6'].colour).toBe('lavender');
+  });
+
+  it('ACC-ACCORD-16-ROTATION: the + button gives a new workspace a colour other than the last card colour', async () => {
+    const server = standard();
+    server.workspaces = [
+      workspace('default', 1),
+      workspace('auto-5', 60),
+      workspace('auto-6', 60 * 24 * 3, ['terminal:1', 'editor:docs/README.md'])
+    ];
+    // auto-6 sorts last: its lavender is the colour the new card must skip
+    server.records = {
+      '/last-colour': 'sky',
+      default: { colour: 'sky', position: 1 },
+      'auto-5': { colour: 'sky', position: 0 },
+      'auto-6': { colour: 'lavender', position: 2 }
+    };
+    const { panel } = await mount(server);
+    const ask = jest
+      .spyOn(dialogs, 'newWorkspaceDialog')
+      .mockResolvedValue({ name: 'auto-8', purpose: '' });
+    await (panel as any).newWorkspace();
+    expect(ask).toHaveBeenCalledTimes(1);
+    // the new card goes last, after auto-6: its colour is the one after sky
+    // that is not its neighbour's lavender, rose
+    expect(server.records['auto-8'].colour).toBe('rose');
+    expect(server.records['auto-8'].colour).not.toBe('lavender');
+  });
+
+  it("ACC-ACCORD-16-ROTATION: the load gives the workspace after a hidden card the colour after the last given, skipping the hidden card's colour, and the + button gives a new workspace the colour after the last card, not that card's", async () => {
+    const server = standard();
+    server.workspaces.push(workspace('auto-5', 60));
+    server.workspaces.push(workspace('auto-7', 30));
+    // auto-6 hides between auto-5 and auto-7: its lavender is what auto-7 must skip
+    server.records = {
+      '/last-colour': 'sky',
+      default: { colour: 'mint', position: 0 },
+      'auto-5': { colour: 'sky', position: 1 },
+      'auto-6': { colour: 'lavender', position: 2, hidden: true },
+      'auto-7': { position: 3 }
+    };
+    const { panel } = await mount(server);
+    // the hidden auto-6 shows no card; it still takes part in the colour order
+    expect(order(panel)).toEqual(['default', 'auto-5', 'auto-7']);
+    // auto-7 sorts after auto-6, so its card takes the colour after sky that
+    // is not its hidden neighbour's lavender: rose
+    expect(server.records['auto-7'].colour).toBe('rose');
+    expect(server.records['auto-7'].colour).not.toBe('lavender');
+    // the stored colours of the cards around it stay
+    expect(server.records['auto-5'].colour).toBe('sky');
+    expect(server.records['auto-6'].colour).toBe('lavender');
+    const ask = jest
+      .spyOn(dialogs, 'newWorkspaceDialog')
+      .mockResolvedValue({ name: 'auto-8', purpose: '' });
+    await (panel as any).newWorkspace();
+    expect(ask).toHaveBeenCalledTimes(1);
+    // the new card goes last, after auto-7: its colour is the one after rose,
+    // not its predecessor's rose: peach
+    expect(server.records['auto-8'].colour).toBe('peach');
+    expect(server.records['auto-8'].colour).not.toBe('rose');
+  });
+
   it('ACC-ACCORD-222-CLEAN-DIALOG: the clear-console button asks with a dialog titled Clean up workspaces that counts the workspaces and names each one, what it holds and its outcome, Clean up at the far left and Cancel at the right', async () => {
     const { panel, fake } = await mount(cleanup(), { live: cleanupWidgets() });
     cleanButton(panel).click();

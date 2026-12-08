@@ -962,6 +962,38 @@ test('ACC-ACCORD-16-ROTATION: after a reload, a new workspace takes the colour a
   }
 });
 
+test('ACC-ACCORD-16-ROTATION: a workspace without a colour takes the colour after the last given, skipping the colour of the card before it, and a stored colour stays', async ({
+  page
+}) => {
+  const current = fresh('neigh');
+  const [a, b, c] = ['a', 'b', 'c'].map(s => `${current}-${s}`);
+  await onlyWorkspaces(page, id => id.startsWith(current));
+  await putWorkspace(page, current);
+  // every card but the new one has its colour, so the panel gives none by
+  // itself; this window's card sorts first, so b is the card before the new one
+  await patchMeta(page, current, { position: -1, colour: 'sky' });
+  await putWorkspace(page, a);
+  // given: the rotation last gave sky, so the next colour would be lavender
+  await patchMeta(page, a, { position: 0, colour: 'sky', given: true });
+  await putWorkspace(page, b);
+  await patchMeta(page, b, { position: 1, colour: 'lavender' });
+  try {
+    await gotoWorkspace(page, current);
+    await openPanel(page);
+    await putWorkspace(page, c);
+    await refresh(page);
+    // the new card's neighbour is lavender: the panel skips it and gives rose
+    await expect.poll(() => colourOf(page, c), UNDER_LOAD).toBe('rose');
+    await expect(card(page, c)).toHaveClass(/jp-mod-rose/);
+    await expect(card(page, c)).not.toHaveClass(/jp-mod-lavender/);
+    // the stored colours of the cards before it stay
+    expect(await colourOf(page, a)).toBe('sky');
+    expect(await colourOf(page, b)).toBe('lavender');
+  } finally {
+    await deleteWorkspaces(page, [current, a, b, c]);
+  }
+});
+
 /** Create a workspace through the + dialog. */
 async function createWorkspace(page: Page, name: string): Promise<void> {
   await newButton(page).click();

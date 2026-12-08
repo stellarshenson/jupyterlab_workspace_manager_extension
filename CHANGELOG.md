@@ -2,6 +2,17 @@
 
 <!-- <START NEW CHANGELOG ENTRY> -->
 
+## [1.0.22] - 2026-12-08
+
+### Changed
+
+- The longest terminals integration test gets a two-minute timeout, so a loaded CI runner cannot cut off its teardown (CI run 70)
+
+### Fixed
+
+- A workspace created without a stored colour no longer takes the colour of the card immediately before it in the card order, hidden cards included; the rotation otherwise stays (sky, lavender, rose, peach, lemon, mint, then sky again) and a stored colour never changes (DEF-PANEL-114-NEIGHBOUR-COLOUR, ACC-ACCORD-16-ROTATION)
+- A presence report no longer flushes the presence file to disk with fsync, so a slow disk cannot hold the server's event loop; the saved-workspace and switch records keep their fsync
+
 ## [1.0.21] - 2026-11-27
 
 ### Added

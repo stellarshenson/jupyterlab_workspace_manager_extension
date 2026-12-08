@@ -822,6 +822,13 @@ the sidebar panel, its header and its loads
   - root-cause: 2026-11-26T07:41:58Z @kj _openRow treats a non-current card as a switch request, a rule written for the header click, so the row's saved entry is never opened
   - log: 2026-11-26T07:41:58Z @kj added; reason: the body names the five row kinds, both symptoms including the two-window refusal, and the exact code site
   - log: 2026-11-26T18:39:32Z @kj closed: the row opens its item here and never switches
+- [x] `DEF-PANEL-114-NEIGHBOUR-COLOUR` **New workspace takes its neighbour's colour** - MEDIUM; a workspace given a colour by the rotation (auto-created, CLI or + button) can take the same colour as the card before it in the card order, hidden or not; seen: default and auto-4 both sky
+  - evidence: fix: the new colour differs from the colour of the card immediately before it in the card order, hidden cards included; the rotation is otherwise unchanged; a stored colour never changes; red proofs failed on the old build (tmp/workflows/wm-colour-neighbour/logs/jest-red.log 2 failed, tmp/workflows/wm-colour-neighbour/logs/galata-red.log 1 failed); focused Jest 177 passed, focused Galata 2 passed; make test: Jest 273 in 14 suites, pytest 181, auth gate clean (tmp/workflows/wm-colour-neighbour/logs/apply-make-test.log); full Galata 308 passed, exit 0 (tmp/workflows/wm-colour-neighbour/logs/galata-full.log); adversarial review confirm round SHIP, 0 findings
+  - repro: create workspaces until the rotation wraps to the colour of the last card; the new card shows that same colour
+  - test-tags: UNIT, FUNCTIONAL
+  - root-cause: 2026-12-07T20:14:55Z @kj nextColour and assignColours in src/model/palette.ts take the colour after the last one given and never check the colour of the card before the new one
+  - log: 2026-12-07T20:14:55Z @kj added
+  - log: 2026-12-08T12:59:42Z @kj closed: fixed: newWorkspace skips the colour of the card immediately before it in the card order, hidden cards included; rotation otherwise unchanged; reason: long evidence: fix description plus the five proof sources the close bar names
 
 ## Functional tests `GALATA`
 

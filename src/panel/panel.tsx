@@ -658,7 +658,11 @@ export class WorkspacePanel
         throw new Error(`A workspace named ${form.name} exists`);
       }
       // given before the save: a poll during it would give the card another colour
-      const colour = nextColour(this._last);
+      const sections = this._model()?.sections ?? [];
+      const colour = nextColour(
+        this._last,
+        sections[sections.length - 1]?.colour ?? null
+      );
       this._last = this._colours[form.name] = colour;
       // a deleted workspace of this name left the position this page gave it
       delete this._positions[form.name];
@@ -927,13 +931,11 @@ export class WorkspacePanel
 
   /** A workspace without a stored colour takes the next one of the rotation. */
   private _giveColours(): void {
-    const ids = (this._model()?.sections ?? [])
-      .filter(s => !s.colour)
-      .map(s => s.id);
-    if (!ids.length) {
+    const sections = this._model()?.sections ?? [];
+    if (!sections.some(s => !s.colour)) {
       return;
     }
-    const { given, last } = assignColours(ids, {}, this._last);
+    const { given, last } = assignColours(sections, this._last);
     this._last = last;
     for (const id of Object.keys(given)) {
       this._colours[id] = given[id];

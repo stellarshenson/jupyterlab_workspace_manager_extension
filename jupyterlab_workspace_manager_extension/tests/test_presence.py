@@ -1,8 +1,12 @@
 """Presence: which workspaces other browser windows reported in the last 90 s."""
 import json
+import os
+import time
 
 import pytest
 import tornado
+
+from jupyterlab_workspace_manager_extension import routes
 
 NAMESPACE = "jupyterlab-workspace-manager-extension"
 PRESENCE_FILE = "workspace-manager-presence.json"
@@ -136,3 +140,31 @@ async def test_reports_stored_for_the_next_server(jp_fetch, clock, custom_worksp
 
     stored = json.loads((custom_workspaces_dir / PRESENCE_FILE).read_text())
     assert stored == {"client-2": {"workspace": "V", "reported": clock[0]}}
+
+
+async def test_a_report_does_not_fsync(jp_fetch, monkeypatch):
+    """DEF-PANEL-152: a report skips the fsync, so a slow disk cannot hold the server's event loop."""
+    fsynced = []
+
+    def slow_fsync(fd):
+        fsynced.append(fd)
+        time.sleep(2)
+
+    monkeypatch.setattr(os, "fsync", slow_fsync)
+
+    started = time.monotonic()
+    await report(jp_fetch, "client-1", "X")
+    elapsed = time.monotonic() - started
+
+    assert fsynced == []
+    assert elapsed < 1
+
+
+async def test_saved_records_still_fsync(custom_workspaces_dir, monkeypatch):
+    """DEF-PANEL-152: the saved-workspace records keep their durability; the default save still calls fsync."""
+    fsynced = []
+    monkeypatch.setattr(os, "fsync", fsynced.append)
+
+    routes.save_records(custom_workspaces_dir / "workspace-manager.json", {"one": {"hidden": True}})
+
+    assert fsynced

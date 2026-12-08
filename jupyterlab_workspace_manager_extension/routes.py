@@ -171,14 +171,15 @@ def saved(path, workspace):
     return (path.parent / (slugify(workspace) + WORKSPACE_EXTENSION)).exists()
 
 
-def save_records(path, records):
-    """Write the whole file to a temporary file and rename it into place."""
+def save_records(path, records, durable=True):
+    """Write the whole file to a temporary file and rename it into place; durable also flushes it to disk."""
     path.parent.mkdir(parents=True, exist_ok=True)  # JupyterLab creates the folder at its first save
     temporary = path.with_name(path.name + ".tmp")
     with temporary.open("w", encoding="utf-8") as file:
         json.dump(records, file, indent=2, sort_keys=True)
         file.flush()
-        os.fsync(file.fileno())
+        if durable:
+            os.fsync(file.fileno())
     os.replace(temporary, path)
 
 
@@ -326,7 +327,8 @@ class PresenceHandler(APIHandler):
                 "reported": now,
                 **({"claimed": now} if claim else {}),
             }
-        save_records(path, windows)
+        # the presence record lives 90 seconds and the live windows rebuild it, so its fsync adds no durability while blocking the server event loop on a slow disk
+        save_records(path, windows, durable=False)
         self.set_status(204)
         self.finish()
 

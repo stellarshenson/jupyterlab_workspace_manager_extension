@@ -900,6 +900,7 @@ const edges = (row: Locator) =>
 test('ACC-TERM-254-PATH-WIDTH: the path, in a card and in TERMINALS, stands after the process in the free width: the name and the process stay whole at the widths they have without it, the time does not move, at a width with none left the path has zero width while the process gives way, and under 32 px of free width it is hidden', async ({
   page
 }) => {
+  test.setTimeout(120000);
   const long = 'a-program-whose-name-has-forty-letters-x';
   let process = 'sleep';
   let cwd: string | null = null;

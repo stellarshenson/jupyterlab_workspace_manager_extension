@@ -55,7 +55,10 @@ function sources(dir: string): string[] {
 describe('palette', () => {
   it('ACC-ACCORD-16-ROTATION: seven workspaces take the six colours, then sky again', () => {
     const ids = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
-    const { colours, given, last } = assignColours(ids, {}, null);
+    const { colours, given, last } = assignColours(
+      ids.map(id => ({ id })),
+      null
+    );
     expect(ids.map(id => colours[id])).toEqual([
       'sky',
       'lavender',
@@ -69,17 +72,46 @@ describe('palette', () => {
     expect(last).toBe('sky');
   });
 
+  it('ACC-ACCORD-16-ROTATION: a workspace without a colour skips the colour of the card before it', () => {
+    const { colours, given, last } = assignColours(
+      [
+        { id: 'a', colour: 'sky' },
+        { id: 'b', colour: 'lavender' },
+        { id: 'c' }
+      ],
+      'sky'
+    );
+    expect(colours).toEqual({ a: 'sky', b: 'lavender', c: 'rose' });
+    expect(given).toEqual({ c: 'rose' });
+    expect(last).toBe('rose');
+  });
+
   it('ACC-ACCORD-17-STABLE-COLOUR: deleting a workspace moves no other colour', () => {
-    const first = assignColours(['a', 'b', 'c'], {}, null);
+    const first = assignColours(
+      ['a', 'b', 'c'].map(id => ({ id })),
+      null
+    );
     expect(first.colours).toEqual({ a: 'sky', b: 'lavender', c: 'rose' });
 
-    const stored = { b: first.colours.b, c: first.colours.c };
-    const again = assignColours(['b', 'c'], stored, first.last);
+    const again = assignColours(
+      [
+        { id: 'b', colour: first.colours.b },
+        { id: 'c', colour: first.colours.c }
+      ],
+      first.last
+    );
     expect(again.colours).toEqual({ b: 'lavender', c: 'rose' });
     expect(again.given).toEqual({});
 
     // a new workspace takes the colour after the last one given, not the freed sky
-    const next = assignColours(['b', 'c', 'd'], stored, again.last);
+    const next = assignColours(
+      [
+        { id: 'b', colour: first.colours.b },
+        { id: 'c', colour: first.colours.c },
+        { id: 'd' }
+      ],
+      again.last
+    );
     expect(next.colours).toEqual({ b: 'lavender', c: 'rose', d: 'peach' });
     expect(next.given).toEqual({ d: 'peach' });
   });
