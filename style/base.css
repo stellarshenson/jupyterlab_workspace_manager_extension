@@ -179,6 +179,11 @@
   flex: 1 1 auto;
 }
 
+/* a panel too short for the bands: the list column scrolls natively (ACC-PANEL-420-HARMONICA-SHORT) */
+.jp-WorkspaceManager-list.jp-mod-short {
+  overflow-y: auto;
+}
+
 /* the line under the title band above the WORKSPACES band when no filter field or error strip stands between them (DQ-26, design language 2026-11-04); the title band keeps the --jp-border-color2 rule of .jp-SidePanel-header */
 .jp-WorkspaceManager-section[data-section='workspaces'] {
   border-top: var(--jp-border-width) solid var(--jp-layout-color3);

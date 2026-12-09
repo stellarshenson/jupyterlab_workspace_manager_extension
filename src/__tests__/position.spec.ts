@@ -138,6 +138,26 @@ describe('ACC-PANEL-325-FILE-POSITION store', () => {
     expect(target.outerNode.scrollTop).toBe(300);
   });
 
+  it('re-asserts a notebook scroll one frame after the first re-assert, once the realized cells measured', () => {
+    const frames: Array<FrameRequestCallback> = [];
+    jest
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((callback: FrameRequestCallback) => {
+        frames.push(callback);
+        return 0;
+      });
+    const target = notebook();
+    apply(target.tab, { kind: 'notebook', scroll: 600, cell: 20 });
+    // the first re-assert frame: the write sticks, so no scrollToItem fallback
+    frames.shift()?.(0);
+    expect(target.content.scrollToItem).not.toHaveBeenCalled();
+    // the realized cells re-measure and the browser moves the box off the stored scroll
+    target.outerNode.scrollTop = 400;
+    // the trailing re-assert lands after the measure settled
+    frames.shift()?.(0);
+    expect(target.outerNode.scrollTop).toBe(600);
+  });
+
   it('captures and applies an editor position', () => {
     const source = editor(240, { line: 9, column: 3 });
     const position = capture(source.tab);

@@ -2,6 +2,24 @@
 
 <!-- <START NEW CHANGELOG ENTRY> -->
 
+## [1.0.24] - 2026-12-09
+
+### Added
+
+- The Running panel navigates its sections as a harmonica: one section open at a time, the wheel scrolls it and at the end of its list folds it into its band and opens the next section, and the entering list previews its neighbouring rows (ACC-PANEL-307 to 312)
+- The swipe reader reads the whole gesture from 96 recorded sessions: the finger lift, the two-step rise, the hold, the first hand step, the brake latch and the notch, so momentum never turns a section after the lift (ACC-PANEL-336 to 340)
+
+### Changed
+
+- The pull, fold and glide follow the corrected pattern: a give of 48 px at a base of 88 px or more, or half the base with a 3 px floor below that, a pull of max(3 px, |dy|/4), a 160/260 ms spring with its negative half drawn as zero, a 400 ms fold with continuation and chained folds, and a glide with a 50 ms coast stop (ACC-PANEL-341 to 344)
+- A band click on the open section stops a running glide, spring or pull before drawing the rest heights (ACC-PANEL-312, ACC-PANEL-343)
+- The panel uses a short mode with natural section heights on a short window, measures fractional free space, and passes deltaY 0 events to the reader (ACC-PANEL-307, ACC-PANEL-308, ACC-PANEL-341)
+
+### Fixed
+
+- An upward pull or fold started by one large wheel event previews and pins the entering list to its last rows, not its first (ACC-PANEL-311)
+- Restoring a notebook's scroll position re-asserts after the windowed list re-measures, so the browser's scroll anchoring cannot leave the box short of the stored position (ACC-PANEL-325)
+
 ## [1.0.23] - 2026-12-08
 
 ### Added

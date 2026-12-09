@@ -228,10 +228,10 @@ test.describe('with kernels of its own', () => {
         (sum, x) => sum + x.band + x.lines,
         0
       );
-      // the list of two rows takes the whole height the bands leave
+      // the list of two rows takes the whole height the bands leave, in fractional px
       expect(
         Math.abs(k.body! - (drawn.bottom - drawn.top - bands))
-      ).toBeLessThanOrEqual(1);
+      ).toBeLessThanOrEqual(0.5);
       expect(k.body!).toBeGreaterThan(2 * 24 + 100);
       // WORKSPACES at the top; TERMINALS and LANGUAGE SERVERS at the bottom edge
       expect(Math.abs(w.top - drawn.top)).toBeLessThanOrEqual(0.5);
@@ -319,6 +319,8 @@ test.describe('with kernels of its own', () => {
         });
       const before = await terminalsBand();
       await wheelToEnd(page);
+      // a swipe that scrolled rows cannot pull until a new swipe starts: the 200 ms gap starts one
+      await page.waitForTimeout(200);
       // the panel as it draws the frame after the next wheel event
       await page.evaluate(() =>
         document.addEventListener(
@@ -339,7 +341,9 @@ test.describe('with kernels of its own', () => {
                   .querySelector(
                     '[data-section="terminals"] > .jp-WorkspaceManager-sectionHeader'
                   )!
-                  .getBoundingClientRect().top
+                  .getBoundingClientRect().top,
+                // a folded section a pull draws is inert (ACC-PANEL-307-HARMONICA-LAYOUT)
+                inert: body.hasAttribute('inert')
               };
             }),
           { once: true }
@@ -351,6 +355,7 @@ test.describe('with kernels of its own', () => {
         .toBeTruthy();
       const pulled = await page.evaluate(() => (window as any).__pulled);
       expect(pulled.body).toBe(25);
+      expect(pulled.inert).toBe(true);
       // the first KERNELS row shows above the TERMINALS band
       expect(pulled.row).toBeGreaterThanOrEqual(pulled.bodyTop);
       expect(pulled.row).toBeLessThan(pulled.band);
@@ -370,7 +375,7 @@ test.describe('with kernels of its own', () => {
   });
 });
 
-test('ACC-PANEL-308-HARMONICA-WHEEL: over the open WORKSPACES list the browser scrolls it natively, 0.4 px steps included, and no wheel event is cancelled; over the folded TERMINALS band and over the title band each event is cancelled and scrolls the open WORKSPACES list, ten 0.4 px steps by their 4 px sum; TERMINALS stays folded, nothing else scrolls, and the title band, the filter field and the bands keep their boxes', async ({
+test('ACC-PANEL-308-HARMONICA-WHEEL: over the open WORKSPACES list the panel cancels every wheel event it handles and scrolls the list itself, ten 0.4 px steps by their 4 px whole-px sum; over the folded TERMINALS band and over the title band each event is cancelled and scrolls the open WORKSPACES list; TERMINALS stays folded, nothing else scrolls, and the title band, the filter field and the bands keep their boxes', async ({
   page
 }) => {
   test.setTimeout(180000);
@@ -449,17 +454,17 @@ test('ACC-PANEL-308-HARMONICA-WHEEL: over the open WORKSPACES list the browser s
       }
     };
 
-    // over the open list at scrollTop 0 the browser scrolls it natively
+    // over the open list at scrollTop 0 the panel scrolls it by the event's 100 px and cancels the event
     await list.hover();
     await page.mouse.wheel(0, 100);
-    expect(await cancelled(1)).toEqual([false]);
-    expect(await still()).toBeGreaterThan(0);
+    expect(await cancelled(1)).toEqual([true]);
+    expect(await still()).toBe(100);
     const native = await drawn();
-    // ten 0.4 px steps from scrollTop 0 move it natively too
+    // ten 0.4 px steps from scrollTop 0 scroll it by their 4 px whole-px sum
     await list.evaluate(n => (n.scrollTop = 0));
     await tenSteps(0.4);
-    expect(await cancelled(10)).toEqual(Array(10).fill(false));
-    expect(await still()).toBeGreaterThan(0);
+    expect(await cancelled(10)).toEqual(Array(10).fill(true));
+    expect(await still()).toBe(4);
     const fraction = await drawn();
 
     // over the folded TERMINALS band ten 0.4 px steps move the list by their sum
@@ -495,7 +500,7 @@ test('ACC-PANEL-308-HARMONICA-WHEEL: over the open WORKSPACES list the browser s
   }
 });
 
-test('DEF-PANEL-109-SPRING-GIVE, ACC-PANEL-309-HARMONICA-SWITCH: with 30 workspaces and the WORKSPACES list at its end, a 10 px wheel every 16 ms leaves KERNELS folded after 14 events and opens it on the 15th; 10 more events that end inside the 400 ms fold change nothing, and 1000 ms later KERNELS is open and TERMINALS folded', async ({
+test('DEF-PANEL-109-SPRING-GIVE, ACC-PANEL-309-HARMONICA-SWITCH: with 30 workspaces and the WORKSPACES list at its end, a 10 px wheel every 16 ms leaves KERNELS folded after 15 events and opens it on the 16th; the 400 ms fold draws both lists until it ends, and 1200 ms later KERNELS is open and TERMINALS folded', async ({
   page
 }) => {
   test.setTimeout(120000);
@@ -507,28 +512,38 @@ test('DEF-PANEL-109-SPRING-GIVE, ACC-PANEL-309-HARMONICA-SWITCH: with 30 workspa
     await expect(card(page, many[29])).toBeAttached();
     // every wheel event over the WORKSPACES band: the panel scrolls the list, pulls and switches
     await wheelToEnd(page, sectionHeader(page, 'workspaces'));
+    // a swipe that scrolled rows cannot pull until a new swipe starts: the 200 ms gap starts one
+    await page.waitForTimeout(200);
     await recordWheels(page);
-    // 15 events, then 10 more that end inside the fold
-    await wheelEvents(sectionHeader(page, 'workspaces'), 25);
+    await wheelEvents(sectionHeader(page, 'workspaces'), 24);
     const seen = await wheels(page);
     const times = `event times ${seen.map(e => Math.round(e.t)).join()}`;
     expect(
-      seen.map(e => e.open.join()),
+      seen.slice(0, 16).map(e => e.open.join()),
       times
-    ).toEqual([...Array(14).fill('workspaces'), ...Array(11).fill('kernels')]);
-    // the 10 events after the give came inside the fold
+    ).toEqual(Array(16).fill('workspaces'));
+    // the fold starts on the 16th event and draws both lists until its last frame
+    const foldStart = seen.findIndex(
+      (e, i) => i > 16 && e.open.join() === 'workspaces,kernels'
+    );
+    expect(foldStart, times).toBeLessThanOrEqual(17);
+    const after = seen.findIndex(
+      (e, i) => i > foldStart && e.open.join() === 'kernels'
+    );
+    const foldEnd = after === -1 ? seen.length : after;
+    expect(foldEnd, times).toBeGreaterThanOrEqual(20);
     expect(
-      seen.slice(15).map(e => e.rest),
+      seen.slice(foldStart, foldEnd).map(e => e.open.join()),
       times
-    ).toEqual(Array(10).fill(false));
-    await page.waitForTimeout(1000);
+    ).toEqual(Array(foldEnd - foldStart).fill('workspaces,kernels'));
+    await page.waitForTimeout(1200);
     expect(await expanded(page)).toEqual(['false', 'true', 'false', 'false']);
   } finally {
     await deleteWorkspaces(page, [current, ...many]);
   }
 });
 
-test('DEF-PANEL-108-WHEEL-STUCK, DEF-PANEL-109-SPRING-GIVE, ACC-PANEL-309-HARMONICA-SWITCH: with 30 workspaces and KERNELS at (0), a 10 px wheel every 16 ms from the WORKSPACES end opens KERNELS on the 15th event and goes on through the fold; from the first event after the fold ends TERMINALS stays folded for 14 events and opens on the 15th', async ({
+test('DEF-PANEL-108-WHEEL-STUCK, DEF-PANEL-109-SPRING-GIVE, ACC-PANEL-309-HARMONICA-SWITCH, ACC-PANEL-338-HARMONICA-CONTINUATION: with 30 workspaces and KERNELS at (0), a 10 px wheel every 16 ms from the WORKSPACES end opens KERNELS on the 16th event; the same swipe continues through the fold and opens TERMINALS on the 16th event after it', async ({
   page
 }) => {
   test.setTimeout(120000);
@@ -542,22 +557,127 @@ test('DEF-PANEL-108-WHEEL-STUCK, DEF-PANEL-109-SPRING-GIVE, ACC-PANEL-309-HARMON
     await expect(card(page, many[29])).toBeAttached();
     await expect(sectionCount(page, 'kernels')).toHaveText('(0)', UNDER_LOAD);
     await wheelToEnd(page, sectionHeader(page, 'workspaces'));
+    await page.waitForTimeout(200);
     await recordWheels(page);
     await wheelEvents(sectionHeader(page, 'workspaces'), 100, 10, 'terminals');
     const seen = await wheels(page);
     const open = seen.map(e => e.open.join());
     const times = `event times ${seen.map(e => Math.round(e.t)).join()}`;
-    expect(open.slice(0, 15), times).toEqual([
-      ...Array(14).fill('workspaces'),
-      'kernels'
-    ]);
-    // the first event after the KERNELS fold ends, with at least one event inside the fold
-    const after = seen.findIndex((e, i) => i > 14 && e.rest);
-    expect(after, times).toBeGreaterThan(15);
-    expect(open.slice(after), times).toEqual([
-      ...Array(14).fill('kernels'),
-      'terminals'
-    ]);
+    expect(open.slice(0, 16), times).toEqual(Array(16).fill('workspaces'));
+    const foldStart = open.findIndex(
+      (x, i) => i > 16 && x === 'workspaces,kernels'
+    );
+    expect(foldStart, times).toBeLessThanOrEqual(17);
+    const after = open.findIndex((x, i) => i > foldStart && x === 'kernels');
+    expect(after, times).toBeGreaterThanOrEqual(20);
+    expect(open.slice(foldStart, after), times).toEqual(
+      Array(after - foldStart).fill('workspaces,kernels')
+    );
+    // the continuation pulls TERMINALS from zero, never WORKSPACES: the 16th event after the fold folds it
+    const again = open.slice(after).findIndex(x => x !== 'kernels');
+    expect(again, times).toBeGreaterThanOrEqual(15);
+    expect(open.slice(after + again), times).toEqual(
+      Array(open.length - after - again).fill('kernels,terminals')
+    );
+    // the second fold finishes on its own
+    await atRest(page);
+    expect(await expanded(page)).toEqual(['false', 'false', 'true', 'false']);
+  } finally {
+    await deleteWorkspaces(page, [current, ...many]);
+  }
+});
+
+test('ACC-PANEL-309-HARMONICA-SWITCH, ACC-PANEL-311-HARMONICA-FOLD: a wheel of the movement that started a fold is cancelled and changes no height; a new movement ends the fold at once and pulls the next section', async ({
+  page
+}) => {
+  test.setTimeout(120000);
+  const current = fresh('hcancel');
+  const many = Array.from({ length: 30 }, (_, i) => `${current}-${i}`);
+  await Promise.all(many.map(id => putWorkspace(page, id)));
+  await only(page, /\/api\/kernels(\?.*)?$/, () => false);
+  await only(page, /\/api\/sessions(\?.*)?$/, () => false);
+  try {
+    await enterWorkspace(page, current);
+    await expect(card(page, many[29])).toBeAttached();
+    const base = await sectionBody(page, 'workspaces').evaluate(
+      n => n.getBoundingClientRect().height
+    );
+    await wheelToEnd(page, sectionHeader(page, 'workspaces'));
+    await page.waitForTimeout(200);
+    // 16 events of 10 px every 16 ms: the 16th reaches the 48 px give and folds WORKSPACES into KERNELS
+    await wheelEvents(sectionHeader(page, 'workspaces'), 16);
+    // 100 ms into the 400 ms fold: a step of the same movement is cancelled and changes no height
+    await page.waitForTimeout(100);
+    const same = await page.evaluate(() => {
+      const panel = document.querySelector('#jp-running-sessions')!;
+      const heights = () =>
+        ['workspaces', 'kernels'].map(
+          name =>
+            panel
+              .querySelector(
+                `[data-section="${name}"] > .jp-WorkspaceManager-sectionBody`
+              )
+              ?.getBoundingClientRect().height ?? 0
+        );
+      const before = heights();
+      const e = new WheelEvent('wheel', {
+        deltaY: 10,
+        bubbles: true,
+        cancelable: true
+      });
+      let prevented = false;
+      window.addEventListener(
+        'wheel',
+        () => {
+          prevented = e.defaultPrevented;
+        },
+        { once: true }
+      );
+      panel.dispatchEvent(e);
+      return { prevented, before, after: heights() };
+    });
+    expect(same.prevented).toBe(true);
+    expect(same.after).toEqual(same.before);
+    expect(same.before[0]).toBeGreaterThan(0);
+    expect(same.before[0]).toBeLessThan(base - 48);
+    expect(same.before[1]).toBeGreaterThan(0);
+    expect(same.before[1]).toBeLessThan(base);
+    // an upward movement is a new movement: it ends the fold at once, then pulls WORKSPACES 25 px
+    const ended = await page.evaluate(() => {
+      const panel = document.querySelector('#jp-running-sessions')!;
+      const heights = () =>
+        ['workspaces', 'kernels'].map(
+          name =>
+            panel
+              .querySelector(
+                `[data-section="${name}"] > .jp-WorkspaceManager-sectionBody`
+              )
+              ?.getBoundingClientRect().height ?? 0
+        );
+      const before = heights();
+      const e = new WheelEvent('wheel', {
+        deltaY: -100,
+        bubbles: true,
+        cancelable: true
+      });
+      let prevented = false;
+      window.addEventListener(
+        'wheel',
+        () => {
+          prevented = e.defaultPrevented;
+        },
+        { once: true }
+      );
+      panel.dispatchEvent(e);
+      return { prevented, before, after: heights() };
+    });
+    expect(ended.prevented).toBe(true);
+    expect(ended.before[1]).toBeLessThan(base - 25);
+    expect(Math.abs(ended.after[0] - 25)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(ended.after[1] - (base - 25))).toBeLessThanOrEqual(0.5);
+    // the 160 ms spring returns the pull: KERNELS stays open
+    await atRest(page);
+    expect(await expanded(page)).toEqual(['false', 'true', 'false', 'false']);
   } finally {
     await deleteWorkspaces(page, [current, ...many]);
   }
@@ -570,12 +690,12 @@ test('ACC-PANEL-311-HARMONICA-FOLD: under prefers-reduced-motion reduce a switch
   try {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await enterWorkspace(page, current);
-    // a list that does not overflow is at its end both ways: the 15th event switches;
+    // a list that does not overflow is at its end both ways: the 16th event switches;
     // the KERNELS list 200 ms after that event, and after the fold
     await page.evaluate(() => {
       let n = 0;
       document.addEventListener('wheel', () => {
-        if (++n !== 15) {
+        if (++n !== 16) {
           return;
         }
         const kernels = () =>
@@ -588,7 +708,7 @@ test('ACC-PANEL-311-HARMONICA-FOLD: under prefers-reduced-motion reduce a switch
         setTimeout(() => ((window as any).__full = kernels()), 900);
       });
     });
-    await wheelEvents(sectionBody(page, 'workspaces'), 15);
+    await wheelEvents(sectionBody(page, 'workspaces'), 16);
     await expect
       .poll(() => page.evaluate(() => (window as any).__full))
       .toBeGreaterThan(0);
@@ -604,7 +724,7 @@ test('ACC-PANEL-311-HARMONICA-FOLD: under prefers-reduced-motion reduce a switch
   }
 });
 
-test('ACC-PANEL-311-HARMONICA-FOLD: no settle follows a band click: with TERMINALS open, a click on the WORKSPACES band, then a wheel over the WORKSPACES list at most 200 ms after its fold ends scrolls it', async ({
+test('ACC-PANEL-312-HARMONICA-CLICK: with TERMINALS open, a click on the WORKSPACES band opens it at once at its first row, and a wheel over the list within 200 ms of the click scrolls it', async ({
   page
 }) => {
   test.setTimeout(120000);
@@ -615,52 +735,35 @@ test('ACC-PANEL-311-HARMONICA-FOLD: no settle follows a band click: with TERMINA
     await enterWorkspace(page, current);
     await expect(card(page, many[29])).toBeAttached();
     await openSection(page, 'terminals');
-    // the time the WORKSPACES list first has its full height, and the time of each wheel event
-    await page.evaluate(() => {
-      const w = window as any;
-      w.__wheels = [];
-      window.addEventListener('wheel', e => w.__wheels.push(e.timeStamp));
-      const section = '#jp-running-sessions [data-section="workspaces"]';
-      const watch = () => {
-        const body = document.querySelector<HTMLElement>(
-          `${section} > .jp-WorkspaceManager-sectionBody`
-        );
-        if (
-          document
-            .querySelector(`${section} > .jp-WorkspaceManager-sectionHeader`)
-            ?.getAttribute('aria-expanded') === 'true' &&
-          body?.style.flex === ''
-        ) {
-          w.__foldEnd = performance.now();
-        } else {
-          requestAnimationFrame(watch);
-        }
+    // a band click opens at once: the aria flips in the click's own task, no fold runs
+    const state = await page.evaluate(() => {
+      const panel = document.querySelector('#jp-running-sessions')!;
+      const header = panel.querySelector(
+        '[data-section="workspaces"] > .jp-WorkspaceManager-sectionHeader'
+      )! as HTMLElement;
+      header.click();
+      return {
+        expanded: header.getAttribute('aria-expanded'),
+        bodies: panel.querySelectorAll('.jp-WorkspaceManager-sectionBody')
+          .length
       };
-      requestAnimationFrame(watch);
     });
+    expect(state.expanded).toBe('true');
+    expect(state.bodies).toBe(1);
+    // the wheel right after the click scrolls the list: no settle swallows it
     const band = (await sectionHeader(page, 'workspaces').boundingBox())!;
-    await sectionHeader(page, 'workspaces').click();
-    // the pointer where the WORKSPACES list opens under its band
     await page.mouse.move(band.x + band.width / 2, band.y + band.height + 100);
-    await page.waitForFunction(() => (window as any).__foldEnd, null, {
-      polling: 'raf'
-    });
     await page.mouse.wheel(0, 100);
     await expect
       .poll(() => sectionBody(page, 'workspaces').evaluate(n => n.scrollTop))
       .toBeGreaterThan(0);
-    const [end, wheel] = await page.evaluate(() => [
-      (window as any).__foldEnd,
-      (window as any).__wheels[0]
-    ]);
-    // inside the 250 ms a settle would ignore
-    expect(wheel - end).toBeLessThanOrEqual(200);
+    expect(await expanded(page)).toEqual(['true', 'false', 'false', 'false']);
   } finally {
     await deleteWorkspaces(page, [current, ...many]);
   }
 });
 
-test('ACC-PANEL-311-HARMONICA-FOLD: no settle follows a wheel switch: with 30 workspaces and KERNELS open at (0), a wheel of -10 px every 16 ms opens WORKSPACES at its bottom, and a wheel of -100 px over the WORKSPACES list at most 200 ms after its fold ends is not cancelled and scrolls it up', async ({
+test('ACC-PANEL-311-HARMONICA-FOLD: no settle follows a wheel switch: with 30 workspaces and KERNELS open at (0), a wheel of -10 px every 16 ms opens WORKSPACES at its bottom, and a wheel of -100 px over the WORKSPACES list at most 200 ms after its fold ends is cancelled and scrolls it up', async ({
   page
 }) => {
   test.setTimeout(120000);
@@ -732,9 +835,72 @@ test('ACC-PANEL-311-HARMONICA-FOLD: no settle follows a wheel switch: with 30 wo
     expect(fromBottom).toBeLessThanOrEqual(1);
     expect(top).toBeGreaterThan(0);
     await expect.poll(() => list.evaluate(n => n.scrollTop)).toBeLessThan(top);
-    expect(wheel.cancelled).toBe(false);
+    expect(wheel.cancelled).toBe(true);
     // inside the 250 ms the removed settle ignored
     expect(wheel.t - end).toBeLessThanOrEqual(200);
+  } finally {
+    await deleteWorkspaces(page, [current, ...many]);
+  }
+});
+
+test('ACC-PANEL-311-HARMONICA-FOLD: with 30 workspaces and KERNELS open at scrollTop 0, one -100 px wheel event pins the WORKSPACES preview body to its bottom, and after the spring settles one -200 px event folds and leaves WORKSPACES open at its bottom', async ({
+  page
+}) => {
+  test.setTimeout(120000);
+  const current = fresh('hpreview');
+  const many = Array.from({ length: 30 }, (_, i) => `${current}-${i}`);
+  await Promise.all(many.map(id => putWorkspace(page, id)));
+  await only(page, /\/api\/kernels(\?.*)?$/, () => false);
+  await only(page, /\/api\/sessions(\?.*)?$/, () => false);
+  try {
+    await enterWorkspace(page, current);
+    await expect(card(page, many[29])).toBeAttached();
+    await expect(sectionCount(page, 'kernels')).toHaveText('(0)', UNDER_LOAD);
+    await openSection(page, 'kernels');
+    // one -100 px upward event pulls WORKSPACES 25 px: the body its first draw just
+    // mounted pins to the list's bottom, the maximum scrollTop
+    const preview = await page.evaluate(() => {
+      const panel = document.querySelector('#jp-running-sessions')!;
+      panel.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: -100,
+          bubbles: true,
+          cancelable: true
+        })
+      );
+      const b = panel.querySelector<HTMLElement>(
+        '[data-section="workspaces"] > .jp-WorkspaceManager-sectionBody'
+      );
+      return (
+        b && {
+          scrollTop: b.scrollTop,
+          scrollHeight: b.scrollHeight,
+          clientHeight: b.clientHeight
+        }
+      );
+    });
+    expect(preview).toBeTruthy();
+    expect(preview!.scrollHeight).toBeGreaterThan(preview!.clientHeight);
+    expect(preview!.scrollTop).toBe(
+      preview!.scrollHeight - preview!.clientHeight
+    );
+    // the spring settles, then one -200 px event reaches the give and folds
+    await atRest(page);
+    await page.evaluate(() => {
+      document.querySelector('#jp-running-sessions')!.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: -200,
+          bubbles: true,
+          cancelable: true
+        })
+      );
+    });
+    await atRest(page);
+    expect(await expanded(page)).toEqual(['true', 'false', 'false', 'false']);
+    const bottom = await sectionBody(page, 'workspaces').evaluate(
+      n => n.scrollHeight - n.clientHeight - n.scrollTop
+    );
+    expect(bottom).toBeLessThanOrEqual(1);
   } finally {
     await deleteWorkspaces(page, [current, ...many]);
   }
@@ -804,7 +970,7 @@ test('ACC-PANEL-312-HARMONICA-CLICK: a click on a folded band opens it and folds
   }
 });
 
-test('ACC-PANEL-312-HARMONICA-CLICK: with 30 workspaces and the WORKSPACES list at scrollTop 200, a click on the TERMINALS band keeps that list at scrollTop 200 midway through the fold', async ({
+test('ACC-PANEL-312-HARMONICA-CLICK: with 30 workspaces and the WORKSPACES list at scrollTop 200, a click on the TERMINALS band opens TERMINALS at once at its first row, with no fold', async ({
   page
 }) => {
   test.setTimeout(120000);
@@ -818,30 +984,169 @@ test('ACC-PANEL-312-HARMONICA-CLICK: with 30 workspaces and the WORKSPACES list 
     const list = sectionBody(page, 'workspaces');
     await list.evaluate(n => (n.scrollTop = 200));
     expect(await list.evaluate(n => n.scrollTop)).toBe(200);
-    // the WORKSPACES list 200 ms after the click, midway through the fold
-    await page.evaluate(() =>
-      document.addEventListener(
-        'click',
-        () =>
-          setTimeout(() => {
-            const body = document.querySelector(
-              '#jp-running-sessions [data-section="workspaces"] > .jp-WorkspaceManager-sectionBody'
+    // the click opens TERMINALS in its own task: no 400 ms fold draws the WORKSPACES list
+    const state = await page.evaluate(() => {
+      const panel = document.querySelector('#jp-running-sessions')!;
+      const header = panel.querySelector(
+        '[data-section="terminals"] > .jp-WorkspaceManager-sectionHeader'
+      )! as HTMLElement;
+      header.click();
+      return {
+        expanded: header.getAttribute('aria-expanded'),
+        workspaces:
+          panel.querySelector(
+            '[data-section="workspaces"] > .jp-WorkspaceManager-sectionBody'
+          ) === null,
+        terminals:
+          panel.querySelector(
+            '[data-section="terminals"] > .jp-WorkspaceManager-sectionBody'
+          ) !== null,
+        scroll: panel.querySelector<HTMLElement>(
+          '[data-section="terminals"] > .jp-WorkspaceManager-sectionBody'
+        )?.scrollTop
+      };
+    });
+    expect(state.expanded).toBe('true');
+    expect(state.workspaces).toBe(true);
+    expect(state.terminals).toBe(true);
+    expect(state.scroll).toBe(0);
+    await atRest(page);
+    expect(await expanded(page)).toEqual(['false', 'false', 'true', 'false']);
+  } finally {
+    await deleteWorkspaces(page, [current, ...many]);
+  }
+});
+
+test('ACC-PANEL-339-HARMONICA-NOTCH: a uniform stream of 100 px mouse notches scrolled rows, then the notch at the list end pulls 25 px before any lift', async ({
+  page
+}) => {
+  test.setTimeout(120000);
+  const current = fresh('hnotch');
+  const many = Array.from({ length: 30 }, (_, i) => `${current}-${i}`);
+  await Promise.all(many.map(id => putWorkspace(page, id)));
+  try {
+    await enterWorkspace(page, current);
+    await expect(card(page, many[29])).toBeAttached();
+    // 100 px steps stamped 16 ms apart, dispatched synchronously until the first pull:
+    // the earlier steps scrolled rows (the no-lift rule would refuse the pull), and the
+    // first pull event - the same notch size - shrinks the open list by 25 px
+    const state = await page.evaluate(() => {
+      const panel = document.querySelector('#jp-running-sessions')!;
+      const list = panel.querySelector(
+        '[data-section="workspaces"] > .jp-WorkspaceManager-sectionBody'
+      )!;
+      const t0 = performance.now();
+      const rest = list.getBoundingClientRect().height;
+      let scrolled = 0;
+      let shrink = 0;
+      let steps = 0;
+      for (; steps < 12; steps++) {
+        const e = new WheelEvent('wheel', {
+          deltaY: 100,
+          bubbles: true,
+          cancelable: true
+        });
+        Object.defineProperty(e, 'timeStamp', { value: t0 + 16 * steps });
+        list.dispatchEvent(e);
+        scrolled = list.scrollTop;
+        shrink = rest - list.getBoundingClientRect().height;
+        if (shrink > 0) {
+          steps += 1;
+          break;
+        }
+      }
+      return { scrolled, shrink, steps };
+    });
+    expect(state.scrolled).toBeGreaterThan(0);
+    expect(Math.abs(state.shrink - 25)).toBeLessThanOrEqual(0.5);
+    expect(state.steps).toBeGreaterThanOrEqual(2);
+    // the 160 ms spring returns the pull: WORKSPACES stays open
+    await atRest(page);
+    expect(await expanded(page)).toEqual(['true', 'false', 'false', 'false']);
+  } finally {
+    await deleteWorkspaces(page, [current, ...many]);
+  }
+});
+
+test('ACC-PANEL-337-HARMONICA-GLIDE, ACC-PANEL-342-HARMONICA-FRAME: a fold and a glide leave no main-thread task over 50 ms', async ({
+  page
+}) => {
+  test.setTimeout(180000);
+  const current = fresh('hglide');
+  const many = Array.from({ length: 60 }, (_, i) => `${current}-${i}`);
+  await Promise.all(many.map(id => putWorkspace(page, id)));
+  await only(page, /\/api\/kernels(\?.*)?$/, () => false);
+  await only(page, /\/api\/sessions(\?.*)?$/, () => false);
+  try {
+    await enterWorkspace(page, current);
+    await expect(card(page, many[59])).toBeAttached();
+    await expect(sectionCount(page, 'kernels')).toHaveText('(0)', UNDER_LOAD);
+    await openSection(page, 'kernels');
+    // a long task is a main-thread task over 50 ms; the observer records each one from here on
+    await page.evaluate(() => {
+      const tasks: number[] = ((window as any).__longTasks = []);
+      new PerformanceObserver(list =>
+        list.getEntries().forEach(entry => tasks.push(entry.duration))
+      ).observe({ type: 'longtask' });
+    });
+    // the fold: sixteen -10 px events every 16 ms pull WORKSPACES up to the 48 px
+    // give, which folds the empty KERNELS list up; the pull drew the WORKSPACES list
+    // from the first event, so the fold pins it to its last rows upward
+    await page.locator(PANEL).hover();
+    await sectionBody(page, 'kernels').evaluate(
+      node =>
+        new Promise<void>(done => {
+          let k = 0;
+          const timer = setInterval(() => {
+            node.dispatchEvent(
+              new WheelEvent('wheel', {
+                deltaY: -10,
+                bubbles: true,
+                cancelable: true
+              })
             );
-            (window as any).__midway = body && {
-              top: body.scrollTop,
-              height: body.getBoundingClientRect().height
-            };
-          }, 200),
-        { once: true, capture: true }
-      )
+            if (++k === 16) {
+              clearInterval(timer);
+              done();
+            }
+          }, 16);
+        })
     );
-    await sectionHeader(page, 'terminals').click();
-    await expect
-      .poll(() => page.evaluate(() => (window as any).__midway !== undefined))
-      .toBe(true);
-    const midway = await page.evaluate(() => (window as any).__midway);
-    expect(midway.height).toBeGreaterThan(0);
-    expect(midway.top).toBe(200);
+    await expect(sectionHeader(page, 'kernels')).toHaveAttribute(
+      'aria-expanded',
+      'false',
+      UNDER_LOAD
+    );
+    await expect(sectionHeader(page, 'workspaces')).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    );
+    // A quiet gap ends the swipe. One synchronous burst then sends a falling run of
+    // upward events, the lift and the last falling step, stamped 16 ms apart: a round
+    // trip between dispatches can push the lift past the reader's 50 ms hold rule and
+    // the read past the glide's 50 ms coast stop. The lift is a deltaY 0 event after the
+    // finger's steps; the step after it is the coast-out that starts the glide.
+    await page.waitForTimeout(400);
+    const list = sectionBody(page, 'workspaces');
+    const bottom = await list.evaluate(n => n.scrollTop);
+    const driven = await list.evaluate((node: HTMLElement) => {
+      const t0 = performance.now();
+      [-200, -120, -40, 0, -10].forEach((dy, n) => {
+        const event = new WheelEvent('wheel', {
+          deltaY: dy,
+          cancelable: true,
+          bubbles: true
+        });
+        Object.defineProperty(event, 'timeStamp', { value: t0 + 16 * n });
+        node.dispatchEvent(event);
+      });
+      return node.scrollTop;
+    });
+    expect(driven).toBeLessThan(bottom);
+    await page.waitForTimeout(2500);
+    // the glide moved the rows on from where the driven events left them
+    expect(await list.evaluate(n => n.scrollTop)).toBeLessThan(driven - 20);
+    expect(await page.evaluate(() => (window as any).__longTasks)).toEqual([]);
   } finally {
     await deleteWorkspaces(page, [current, ...many]);
   }
@@ -1382,7 +1687,7 @@ test.describe('in a 520 px window', () => {
         await shot('scrollbar');
 
         // the pull preview at 24 px, on this list that overflows: eight 10 px wheel events at the
-        // last entry, then one every 100 ms until 300 ms; 11 events stay short of the 44 px give
+        // last entry, then one every 100 ms until 300 ms; 11 events stay short of the 48 px give
         // length, so nothing switches, and no spring starts before 460 ms
         const pull = await page.locator(PANEL).evaluate(panel => {
           const list = panel.querySelector<HTMLElement>(
@@ -1430,6 +1735,62 @@ test.describe('in a 520 px window', () => {
         page.request.delete(`/api/terminals/${terminal}`)
       ]);
       await deleteWorkspaces(page, [current, ...others]);
+    }
+  });
+});
+
+test.describe('in a 140 px window', () => {
+  test.use({
+    kernels: null,
+    sessions: null,
+    viewport: { width: 1024, height: 140 }
+  });
+
+  test('ACC-PANEL-341-HARMONICA-SHORT: a panel whose filter field leaves the bands no room marks the list column jp-mod-short, keeps every band and the open list at its natural height, handles no wheel and scrolls the column natively', async ({
+    page
+  }) => {
+    test.setTimeout(120000);
+    const current = fresh('hshort');
+    const many = Array.from({ length: 30 }, (_, i) => `${current}-${i}`);
+    await Promise.all(many.map(id => putWorkspace(page, id)));
+    try {
+      await enterWorkspace(page, current);
+      await expect(card(page, many[29])).toBeAttached();
+      // at the window's floor the bands leave 28 px; the 36 px filter field takes it past zero
+      await headerButton(page, 'Filter').click();
+      const column = page.locator(`${PANEL} .jp-WorkspaceManager-list`);
+      await expect(column).toHaveClass(/jp-mod-short/);
+      // no band is hidden, and the open section keeps its natural height, the rows shown
+      for (const name of SECTIONS) {
+        await expect(sectionHeader(page, name)).toBeVisible();
+      }
+      const body = sectionBody(page, 'workspaces');
+      expect(
+        await body.evaluate(n => n.getBoundingClientRect().height)
+      ).toBeGreaterThan(200);
+      expect(await expanded(page)).toEqual(['true', 'false', 'false', 'false']);
+      // the wheel is not handled: the browser scrolls the column, not the open list
+      await page.evaluate(() => {
+        (window as any).__cancelled = [];
+        window.addEventListener('wheel', e =>
+          (window as any).__cancelled.push(e.defaultPrevented)
+        );
+      });
+      await column.hover();
+      await page.mouse.wheel(0, 100);
+      await expect
+        .poll(() => page.evaluate(() => (window as any).__cancelled.length))
+        .toBe(1);
+      expect(await page.evaluate(() => (window as any).__cancelled)).toEqual([
+        false
+      ]);
+      // the native scroll animates over its first frames
+      await expect
+        .poll(() => column.evaluate(n => n.scrollTop))
+        .toBeGreaterThan(0);
+      expect(await body.evaluate(n => n.scrollTop)).toBe(0);
+    } finally {
+      await deleteWorkspaces(page, [current, ...many]);
     }
   });
 });

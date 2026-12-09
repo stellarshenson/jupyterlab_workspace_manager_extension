@@ -452,26 +452,9 @@ export class WorkspacePanel
       );
     this._harmonica = new Harmonica(
       {
-        span: () => {
-          const list = this.content.node.querySelector(
-            '.jp-WorkspaceManager-list'
-          );
-          // the bands and their lines, never a drawn list: a list drawn 1/64 px short would
-          // shrink the next frame's span, and the open section's slack with it
-          let bands = 0;
-          for (const section of Array.from(list?.children ?? [])) {
-            const style = getComputedStyle(section);
-            bands +=
-              (section.firstElementChild?.getBoundingClientRect().height ?? 0) +
-              (parseFloat(style.borderTopWidth) || 0) +
-              (parseFloat(style.borderBottomWidth) || 0);
-          }
-          // whole px: the open section takes the fraction left over
-          return Math.max(
-            0,
-            Math.floor((list?.getBoundingClientRect().height ?? 0) - bands)
-          );
-        },
+        freeSpace: () => this._freeSpace(),
+        rowHeights: () =>
+          SECTION_KEYS.map((_, i) => body(i)?.scrollHeight ?? 0),
         scrollTop: i => body(i)?.scrollTop ?? 0,
         scrollHeight: i => body(i)?.scrollHeight ?? 0,
         scroll: (i, top) => {
@@ -503,7 +486,10 @@ export class WorkspacePanel
             )
               ? document.activeElement
               : null;
+            // the render runs inside the draw: it must not re-lay the controller out
+            this._drawing = true;
             this._render();
+            this._drawing = false;
             if (focused && !focused.isConnected) {
               this.content.node
                 .querySelector<HTMLElement>(
@@ -512,34 +498,63 @@ export class WorkspacePanel
                 ?.focus();
             }
           }
+          // The openness is the base height, never the drawn one: a pull shows a
+          // folded neighbour without expanding it; a fold expands both drawn lists.
+          const short = this._free <= 0;
+          this.content.node
+            .querySelector('.jp-WorkspaceManager-list')
+            ?.classList.toggle('jp-mod-short', short);
           SECTION_KEYS.forEach((_, i) => {
             const b = body(i);
+            const s = b?.parentElement;
+            const header = s?.querySelector<HTMLElement>(
+              '.jp-WorkspaceManager-sectionHeader'
+            );
+            const expanded =
+              this._harmonica.baseHeight(i) > 0 || (short && i === open);
+            header?.setAttribute('aria-expanded', String(expanded));
+            const caret = header?.querySelector('.jp-WorkspaceManager-caret');
+            if (caret) {
+              caret.textContent = expanded ? '▾' : '▸';
+            }
             if (b) {
+              if (expanded) {
+                b.removeAttribute('inert');
+              } else if (!b.contains(document.activeElement)) {
+                // inert blurs a focus inside: a fold's last frames draw the leaving
+                // list at 0 while its focused row is still in it, and the blur would
+                // fire before the fold's own focus restore can move the focus
+                b.setAttribute('inert', '');
+              }
               b.style.flex =
                 heights?.[i] === undefined ? '' : `0 0 ${heights[i]}px`;
             }
+            // A panel too short for the bands: the open section keeps its natural
+            // height and the list scrolls natively, so no band is hidden.
+            if (s && !heights) {
+              s.style.flex = short && i === open ? '0 0 auto' : '';
+            }
           });
+          // The glide end, the coast stop, the spring settle and the fold end draw
+          // here: a redraw a running gesture held back runs now.
+          if (this._redrawPending && !this._harmonica.gestureRunning()) {
+            this._redrawPending = false;
+            this._render();
+          }
         }
       },
       SECTION_KEYS.length,
       this._open
     );
-    // the wheel anywhere over the panel drives the open section, never the one under the pointer;
-    // over the open list the browser scrolls it natively until its end
+    // the wheel anywhere over the panel drives the open section, never the one under
+    // the pointer; every event goes through the reader, a deltaY 0 lift included
     this.node.addEventListener(
       'wheel',
       e => {
-        if (
-          e.deltaY &&
-          !e.ctrlKey &&
-          this._harmonica.wheel(
-            // a line of a Firefox mouse wheel is 16 px
-            e.deltaMode === WheelEvent.DOM_DELTA_LINE
-              ? e.deltaY * 16
-              : e.deltaY,
-            !!body(this._harmonica.open)?.contains(e.target as Node)
-          )
-        ) {
+        if (e.ctrlKey) {
+          return;
+        }
+        if (this._harmonica.wheel(e)) {
           e.preventDefault();
         }
       },
@@ -559,6 +574,8 @@ export class WorkspacePanel
       'mousedown',
       () => {
         this._pressed = true;
+        // a press in the panel stops the glide, as a touch on the touchpad does
+        this._harmonica.press();
         // a native drag of a card header sends pointercancel when it starts, and Chromium sends no mouseup
         const ends = ['mouseup', 'pointercancel'];
         const release = (): void => {
@@ -691,6 +708,8 @@ export class WorkspacePanel
   }
 
   protected onBeforeDetach(msg: Message): void {
+    this._harmonica.stop();
+    this._harmonica.clearContinuation();
     this._stopPolling();
     super.onBeforeDetach(msg);
   }
@@ -702,8 +721,16 @@ export class WorkspacePanel
   }
 
   protected onAfterHide(msg: Message): void {
+    this._harmonica.stop();
+    this._harmonica.clearContinuation();
     this._stopPolling();
     super.onAfterHide(msg);
+  }
+
+  /** A splitter drag changes the free space and the rows without a render. */
+  protected onResize(msg: Widget.ResizeMessage): void {
+    this._harmonica.stop();
+    this._layHarmonica();
   }
 
   private get _settings() {
@@ -781,10 +808,60 @@ export class WorkspacePanel
         })
         .then(() => {
           this._loading = null;
-          this._render();
+          this._redraw();
         });
     }
     return this._loading;
+  }
+
+  /** Re-render the list, or hold the redraw back while a gesture runs. */
+  private _redraw(): void {
+    if (this._harmonica.gestureRunning()) {
+      // A swipe owns the viewports: new ones would drop its scroll and stop the
+      // animation. The data waits in _redrawPending and draws when the gesture
+      // stops.
+      this._redrawPending = true;
+    } else {
+      this._render();
+    }
+  }
+
+  /**
+   * The rows' space: the list column's height less every section's band (the
+   * section's painted height less its body's), measured in fractional px, clamped
+   * at 0. offsetHeight would round each band.
+   */
+  private _freeSpace(): number {
+    const list = this.content.node.querySelector<HTMLElement>(
+      '.jp-WorkspaceManager-list'
+    );
+    let bands = 0;
+    for (const s of Array.from(list?.children ?? [])) {
+      const b = s.querySelector<HTMLElement>(
+        '.jp-WorkspaceManager-sectionBody'
+      );
+      bands +=
+        s.getBoundingClientRect().height -
+        (b?.getBoundingClientRect().height ?? 0);
+    }
+    this._free = Math.max(
+      0,
+      (list?.getBoundingClientRect().height ?? 0) - bands
+    );
+    return this._free;
+  }
+
+  /**
+   * Lay the harmonica out from the drawn list: the open section takes the free
+   * space, the controller re-measures the rows. Called after every render, resize
+   * and band click.
+   */
+  private _layHarmonica(): void {
+    const free = this._freeSpace();
+    this._harmonica.layout(
+      SECTION_KEYS.map((_, i) => (i === this._open ? free : 0)),
+      this._open
+    );
   }
 
   /**
@@ -944,7 +1021,7 @@ export class WorkspacePanel
       patchMeta(this._settings, id, { colour: given[id], given: true })
         .then(record => {
           this._colours[id] = record.colour ?? given[id];
-          this._render();
+          this._redraw();
         })
         .catch(() => undefined);
     }
@@ -1186,7 +1263,7 @@ export class WorkspacePanel
 
   private _watch(manager: IRunningSessions.IManager): void {
     if (manager.name === LANGUAGE_SERVERS) {
-      manager.runningChanged.connect(() => this._render());
+      manager.runningChanged.connect(() => this._redraw());
     }
   }
 
@@ -1375,6 +1452,12 @@ export class WorkspacePanel
         rows[0].tabIndex = 0;
       }
     });
+    // a render the draw callback ran must not lay the controller out: the draw owns
+    // the heights on screen
+    if (!this._drawing) {
+      this._redrawPending = false;
+      this._layHarmonica();
+    }
   }
 
   private _renderFilter(): React.ReactElement {
@@ -1914,10 +1997,13 @@ export class WorkspacePanel
         field(trans.__('Workspaces'), holders || trans.__('none'))
       ),
       when,
-      // a TERMINALS row names each holder with a colour chip, in the model's order (ACC-TERM-333-HOLDER-SWATCH)
+      // a TERMINALS row names each holder with a colour chip, in the model's order; the number
+      // badge already carries the first holder's colour, so a numbered row starts after it (ACC-TERM-333-HOLDER-SWATCH)
       swatches:
         listed && held?.length
-          ? held.map(s => ({ colour: s.colour, id: s.id }))
+          ? held
+              .slice(numbered ? 1 : 0)
+              .map(s => ({ colour: s.colour, id: s.id }))
           : undefined,
       // this window's row or a TERMINALS row activates the tab of its terminal;
       // a row of another workspace's card opens its saved entry here (ACC-LISTS-40-ROW-OTHER)
@@ -3020,6 +3106,12 @@ export class WorkspacePanel
   private _open = storedSection();
   /** the lists a pull or a fold moves, by index, in px; null at rest */
   private _heights: Record<number, number> | null = null;
+  /** the free space the last measurement read, so a frame draws without reading */
+  private _free = 0;
+  /** a render runs inside the harmonica's draw and must not re-lay it out */
+  private _drawing = false;
+  /** a reload landed while a gesture ran and draws when the gesture stops */
+  private _redrawPending = false;
   private _harmonica: Harmonica;
   /** the cards this page shows open; a card keeps its state while another opens (DQ-28) */
   private _openCards = new Set(storedCards().map(id => `w:${id}`));

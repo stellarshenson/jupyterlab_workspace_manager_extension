@@ -232,6 +232,11 @@ export function apply(widget: Widget, position: IPosition): void {
           outer.scrollTop = position.scroll;
         });
       }
+      // the cells this write realized re-measure in the next layout and the
+      // browser moves the box back with its anchor: re-assert once that settled
+      requestAnimationFrame(() => {
+        outer.scrollTop = position.scroll;
+      });
     });
     return;
   }

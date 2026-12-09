@@ -645,6 +645,64 @@ const openSection = (panel: Widget, key: string) => {
   }
   return sectionBody(panel, key);
 };
+
+/**
+ * Lay the harmonica out as a browser does: the list column `list` px, each band
+ * 22 px, and `rows` px of rows in the open list. jsdom lays nothing out, so the
+ * panel's fractional measurement answers from these stubs; the resize re-measures.
+ */
+function harmonicaLayout(panel: Widget, list: number, rows: number): void {
+  const listNode = $(panel, '.jp-WorkspaceManager-list')!;
+  listNode.getBoundingClientRect = () => ({ height: list }) as DOMRect;
+  for (const s of $$(panel, '.jp-WorkspaceManager-section')) {
+    s.getBoundingClientRect = () => ({ height: 22 }) as DOMRect;
+  }
+  for (const b of $$(panel, '.jp-WorkspaceManager-sectionBody')) {
+    b.getBoundingClientRect = () => ({ height: 0 }) as DOMRect;
+    Object.defineProperty(b, 'scrollHeight', {
+      value: rows,
+      configurable: true
+    });
+  }
+  MessageLoop.sendMessage(panel, Widget.ResizeMessage.UnknownSize);
+}
+
+/** A wheel event over the panel, as the harmonica's global gesture sees it. */
+function wheel(
+  panel: Widget,
+  deltaY: number,
+  deltaMode = 0,
+  deltaX = 0,
+  timeStamp = Date.now()
+): WheelEvent {
+  const event = new WheelEvent('wheel', {
+    deltaY,
+    deltaMode,
+    deltaX,
+    cancelable: true,
+    bubbles: true
+  });
+  Object.defineProperty(event, 'timeStamp', { value: timeStamp });
+  panel.node.dispatchEvent(event);
+  return event;
+}
+
+/** The steps, the lift and the coast-out event that starts a glide over the panel. */
+async function glide(panel: Widget): Promise<HTMLElement> {
+  const body = sectionBody(panel, 'workspaces');
+  wheel(panel, 40);
+  await jest.advanceTimersByTimeAsync(16);
+  wheel(panel, 30);
+  await jest.advanceTimersByTimeAsync(16);
+  wheel(panel, 20);
+  await jest.advanceTimersByTimeAsync(16);
+  wheel(panel, 0);
+  await jest.advanceTimersByTimeAsync(16);
+  wheel(panel, 10);
+  await jest.advanceTimersByTimeAsync(16);
+  expect(body.scrollTop).toBeGreaterThan(90);
+  return body;
+}
 /** The power button of a section's header: Shut down on KERNELS and TERMINALS, Shut down all on LANGUAGE SERVERS. */
 const bandPower = (panel: Widget, key: string) =>
   Array.from(sectionHeader(panel, key).querySelectorAll('button')).find(
@@ -1425,9 +1483,8 @@ describe('panel', () => {
     }
   });
 
-  it('ACC-PANEL-182-SECTION-HEADS, ACC-PANEL-229-EXCLUSIVE, overridden by ACC-PANEL-307-HARMONICA-LAYOUT and ACC-PANEL-312-HARMONICA-CLICK: WORKSPACES opens by default; opening a section folds the open one; a click on the open header leaves it open; a new panel keeps the state', async () => {
+  it('ACC-PANEL-182-SECTION-HEADS, ACC-PANEL-229-EXCLUSIVE, overridden by ACC-PANEL-307-HARMONICA-LAYOUT and ACC-PANEL-312-HARMONICA-CLICK: WORKSPACES opens by default; a click opens a section at once, with no fold; a click on the open header leaves it open; a new panel keeps the state', async () => {
     const { panel } = await mount(standard());
-    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
     const expanded = (p: Widget) =>
       ['workspaces', 'kernels', 'terminals', 'servers'].map(key =>
         sectionHeader(p, key).getAttribute('aria-expanded')
@@ -1435,30 +1492,185 @@ describe('panel', () => {
     expect(expanded(panel)).toEqual(['true', 'false', 'false', 'false']);
     expect($$(panel, '.jp-WorkspaceManager-sectionBody')).toHaveLength(1);
     sectionHeader(panel, 'kernels').click();
+    // the click opens the section at once: only its body stays, no fold runs
     expect(expanded(panel)).toEqual(['false', 'true', 'false', 'false']);
-    // the fold ends after 400 ms: the folded section keeps its band only
-    jest.advanceTimersByTime(450);
     expect(
       section(panel, 'workspaces')!.querySelector(
         '.jp-WorkspaceManager-sectionBody'
       )
     ).toBeNull();
     expect($$(panel, '.jp-WorkspaceManager-sectionBody')).toHaveLength(1);
+    expect(sectionBody(panel, 'kernels').scrollTop).toBe(0);
     sectionHeader(panel, 'terminals').click();
-    jest.advanceTimersByTime(450);
     expect(expanded(panel)).toEqual(['false', 'false', 'true', 'false']);
     // a click on the open header: the section stays open, never all four closed
     sectionHeader(panel, 'terminals').click();
-    jest.advanceTimersByTime(450);
     expect(expanded(panel)).toEqual(['false', 'false', 'true', 'false']);
     // the next page of this browser opens the same section
-    jest.useRealTimers();
     const { panel: next } = await mount(standard());
     expect(expanded(next)).toEqual(['false', 'false', 'true', 'false']);
     sectionHeader(next, 'workspaces').click();
     expect(expanded(next)).toEqual(['true', 'false', 'false', 'false']);
     const { panel: again } = await mount(standard());
     expect(expanded(again)).toEqual(['true', 'false', 'false', 'false']);
+  });
+
+  it('ACC-PANEL-308-HARMONICA-WHEEL: the wheel over the panel scrolls the open list and is cancelled; a deltaY 0 and deltaX 0 event after steps reaches the reader and is not dropped, so the event after it glides instead of scrolling', async () => {
+    const { panel } = await mount(standard());
+    harmonicaLayout(panel, 200, 2000);
+    const body = sectionBody(panel, 'workspaces');
+    expect(wheel(panel, 40).defaultPrevented).toBe(true);
+    expect(body.scrollTop).toBe(40);
+    jest.useFakeTimers();
+    try {
+      // the lift is read and not cancelled
+      expect(wheel(panel, 0).defaultPrevented).toBe(false);
+      await jest.advanceTimersByTimeAsync(16);
+      // the coast-out event after it is cancelled and moves nothing itself: the
+      // glide moves the rows on
+      const before = body.scrollTop;
+      expect(wheel(panel, 10).defaultPrevented).toBe(true);
+      expect(body.scrollTop).toBe(before);
+      await jest.advanceTimersByTimeAsync(16);
+      expect(body.scrollTop).toBeGreaterThan(before);
+      await jest.advanceTimersByTimeAsync(200);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('ACC-PANEL-422-HARMONICA-STOPS: a press, a hide, a detach, a resize and a band click stop the glide', async () => {
+    jest.useFakeTimers();
+    try {
+      // a press in the panel
+      {
+        const { panel } = await mount(standard());
+        harmonicaLayout(panel, 200, 2000);
+        const body = await glide(panel);
+        body.dispatchEvent(
+          new MouseEvent('mousedown', {
+            bubbles: true,
+            cancelable: true,
+            button: 0
+          })
+        );
+        document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        const resting = body.scrollTop;
+        await jest.advanceTimersByTimeAsync(200);
+        expect(body.scrollTop).toBe(resting);
+      }
+      // a hide
+      {
+        const { panel } = await mount(standard());
+        harmonicaLayout(panel, 200, 2000);
+        const body = await glide(panel);
+        MessageLoop.sendMessage(panel, Widget.Msg.AfterHide);
+        const resting = body.scrollTop;
+        await jest.advanceTimersByTimeAsync(200);
+        expect(body.scrollTop).toBe(resting);
+      }
+      // a detach
+      {
+        const { panel } = await mount(standard());
+        harmonicaLayout(panel, 200, 2000);
+        const body = await glide(panel);
+        Widget.detach(panel);
+        const resting = body.scrollTop;
+        await jest.advanceTimersByTimeAsync(200);
+        expect(body.scrollTop).toBe(resting);
+      }
+      // a resize
+      {
+        const { panel } = await mount(standard());
+        harmonicaLayout(panel, 200, 2000);
+        const body = await glide(panel);
+        MessageLoop.sendMessage(panel, Widget.ResizeMessage.UnknownSize);
+        const resting = body.scrollTop;
+        await jest.advanceTimersByTimeAsync(200);
+        expect(body.scrollTop).toBe(resting);
+      }
+      // a band click opens its section at once and stops the glide
+      {
+        const { panel } = await mount(standard());
+        harmonicaLayout(panel, 200, 2000);
+        await glide(panel);
+        sectionHeader(panel, 'kernels').click();
+        expect(
+          sectionHeader(panel, 'kernels').getAttribute('aria-expanded')
+        ).toBe('true');
+        const kernels = sectionBody(panel, 'kernels');
+        expect(kernels.scrollTop).toBe(0);
+        await jest.advanceTimersByTimeAsync(200);
+        expect(kernels.scrollTop).toBe(0);
+      }
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('ACC-PANEL-423-HARMONICA-REDRAW: a refresh that lands during a glide waits, then draws where the rows rest', async () => {
+    jest.useFakeTimers();
+    try {
+      const server = standard();
+      const { panel } = await mount(server);
+      harmonicaLayout(panel, 200, 4000);
+      const body = await glide(panel);
+      // a change read now waits: a redraw would replace the viewports under the glide
+      server.workspaces.push(workspace('second', 60));
+      const refreshing = panel.refresh();
+      await jest.advanceTimersByTimeAsync(16);
+      expect($(panel, '[data-workspace="second"]')).toBeNull();
+      const gliding = body.scrollTop;
+      await jest.advanceTimersByTimeAsync(16);
+      expect(body.scrollTop).toBeGreaterThan(gliding);
+      // no let-go event comes: the coast stop ends the glide, and the held-back
+      // redraw runs with the rows where they came to rest
+      await jest.advanceTimersByTimeAsync(200);
+      expect($(panel, '[data-workspace="second"]')).not.toBeNull();
+      const rested = sectionBody(panel, 'workspaces').scrollTop;
+      await jest.advanceTimersByTimeAsync(100);
+      expect(sectionBody(panel, 'workspaces').scrollTop).toBe(rested);
+      await jest.advanceTimersByTimeAsync(500);
+      await refreshing;
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('ACC-PANEL-423-HARMONICA-REDRAW: a refresh between the events of a swipe keeps the glide and the coast state', async () => {
+    jest.useFakeTimers();
+    try {
+      const server = standard();
+      const { panel } = await mount(server);
+      harmonicaLayout(panel, 200, 4000);
+      const body = sectionBody(panel, 'workspaces');
+      // two events of a swipe; nothing animates between them
+      wheel(panel, 40);
+      await jest.advanceTimersByTimeAsync(16);
+      wheel(panel, 30);
+      await jest.advanceTimersByTimeAsync(16);
+      expect(body.scrollTop).toBe(70);
+      // a redraw is no press: it draws the rows where the swipe left them and
+      // keeps the swipe's coast state
+      server.workspaces.push(workspace('second', 60));
+      const refreshing = panel.refresh();
+      await jest.advanceTimersByTimeAsync(16);
+      expect($(panel, '[data-workspace="second"]')).not.toBeNull();
+      expect(body.scrollTop).toBe(70);
+      // the rest of the same swipe scrolls and the lift starts its glide
+      wheel(panel, 20);
+      await jest.advanceTimersByTimeAsync(16);
+      wheel(panel, 0);
+      await jest.advanceTimersByTimeAsync(16);
+      wheel(panel, 10);
+      await jest.advanceTimersByTimeAsync(16);
+      expect(body.scrollTop).toBeGreaterThan(90);
+      await jest.advanceTimersByTimeAsync(300);
+      await jest.advanceTimersByTimeAsync(500);
+      await refreshing;
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('ACC-PANEL-208-SECTION-STORE: a localStorage that throws, or an unreadable stored state, opens WORKSPACES alone, and a click opens one section and closes the other', async () => {
@@ -4752,45 +4964,93 @@ describe('panel', () => {
     }
   });
 
-  it("ACC-TERM-333-HOLDER-SWATCH, ACC-LISTS-37-TWO-WORKSPACES: a TERMINALS row draws one swatch per holder in the model's order, each in its holder's colour, and a holder with no colour the plain chip", async () => {
+  it("ACC-TERM-333-HOLDER-SWATCH, ACC-LISTS-37-TWO-WORKSPACES: a numbered terminal tints its badge with the first holder's colour and draws one swatch per further holder in the model's order; a named terminal draws one swatch per holder; a holder with no colour draws the plain chip", async () => {
     const server = standard();
-    server.workspaces.push(workspace('auto-7', 30, ['terminal:1']));
+    server.workspaces[1] = workspace('auto-6', 60 * 24 * 3, [
+      'terminal:1',
+      'terminal:build',
+      'editor:docs/README.md'
+    ]);
+    server.workspaces.push(
+      workspace('auto-7', 30, ['terminal:1', 'terminal:build'])
+    );
     server.records['auto-7'] = { colour: 'mint' };
+    server.terminals.push({
+      name: 'build',
+      last_activity: iso(0),
+      process: 'make'
+    });
     const { panel } = await mount(server);
-    const listed = () =>
-      openSection(panel, 'terminals').querySelector<HTMLElement>(
-        '.jp-WorkspaceManager-row'
-      )!;
-    const swatches = () =>
+    const rows = () =>
       Array.from(
-        listed().querySelectorAll<HTMLElement>(
+        openSection(panel, 'terminals').querySelectorAll<HTMLElement>(
+          '.jp-WorkspaceManager-row'
+        )
+      );
+    const row = (name: string) =>
+      rows().find(r => r.getAttribute('data-row-key') === `terminal:${name}`)!;
+    const swatches = (name: string) =>
+      Array.from(
+        row(name).querySelectorAll<HTMLElement>(
           '.jp-WorkspaceManager-holderSwatch'
         )
       );
-    // auto-6 is peach and auto-7 mint; the model lists them in this order
-    expect(swatches().map(s => s.getAttribute('aria-label'))).toEqual([
+    // auto-6 is peach and auto-7 mint; the model lists them in this order.
+    // The numbered badge carries auto-6 peach, so its one swatch is the next holder auto-7 mint.
+    expect(
+      Array.from(
+        row('1').querySelector('.jp-WorkspaceManager-terminalBadge')!.classList
+      )
+    ).toEqual([
+      'jp-WorkspaceManager-terminalBadge',
+      'jp-mod-peach',
+      'jp-mod-coloured'
+    ]);
+    expect(swatches('1').map(s => s.getAttribute('aria-label'))).toEqual([
+      'auto-7'
+    ]);
+    expect(swatches('1').map(s => s.title)).toEqual(['auto-7']);
+    const chip = swatches('1')[0].querySelector('rect')!;
+    expect(chip.classList.contains('jp-WorkspaceManager-swatch')).toBe(true);
+    expect(chip.classList.contains('jp-mod-mint')).toBe(true);
+    expect(row('1').title.split('\n').pop()).toBe('Workspaces: auto-6, auto-7');
+    // the named terminal has no badge and keeps a swatch per holder
+    expect(
+      row('build').querySelector('.jp-WorkspaceManager-terminalBadge')
+    ).toBeNull();
+    expect(swatches('build').map(s => s.getAttribute('aria-label'))).toEqual([
       'auto-6',
       'auto-7'
     ]);
-    expect(swatches().map(s => s.title)).toEqual(['auto-6', 'auto-7']);
-    const chips = swatches().map(s => s.querySelector('rect')!);
-    expect(chips[0].classList.contains('jp-WorkspaceManager-swatch')).toBe(
+    expect(swatches('build').map(s => s.title)).toEqual(['auto-6', 'auto-7']);
+    const buildChips = swatches('build').map(s => s.querySelector('rect')!);
+    expect(buildChips.map(c => c.classList.contains('jp-mod-peach'))).toEqual([
+      true,
+      false
+    ]);
+    expect(buildChips.map(c => c.classList.contains('jp-mod-mint'))).toEqual([
+      false,
       true
+    ]);
+    expect(row('build').title.split('\n').pop()).toBe(
+      'Workspaces: auto-6, auto-7'
     );
-    expect(chips[0].classList.contains('jp-mod-peach')).toBe(true);
-    expect(chips[1].classList.contains('jp-mod-mint')).toBe(true);
-    expect(listed().title.split('\n').pop()).toBe('Workspaces: auto-6, auto-7');
 
     // a holder with no colour draws the plain chip
     (panel as any)._colours = {};
     (panel as any)._data.records = {};
     (panel as any)._render();
-    for (const chip of swatches().map(s => s.querySelector('rect')!)) {
-      expect(chip.classList.contains('jp-WorkspaceManager-swatch')).toBe(true);
-      expect(chip.classList.contains('jp-mod-plain')).toBe(true);
-      expect(
-        Array.from(chip.classList).filter(c => c.startsWith('jp-mod-'))
-      ).toEqual(['jp-mod-plain']);
+    for (const name of ['1', 'build']) {
+      for (const swatch of swatches(name)) {
+        const rect = swatch.querySelector('rect')!;
+        expect(rect.classList.contains('jp-WorkspaceManager-swatch')).toBe(
+          true
+        );
+        expect(rect.classList.contains('jp-mod-plain')).toBe(true);
+        expect(
+          Array.from(rect.classList).filter(c => c.startsWith('jp-mod-'))
+        ).toEqual(['jp-mod-plain']);
+      }
     }
   });
 

@@ -377,10 +377,12 @@ test('ACC-LISTS-37-TWO-WORKSPACES: a terminal of two workspaces is a row of both
   }
 });
 
-test('ACC-TERM-333-HOLDER-SWATCH, ACC-LISTS-37-TWO-WORKSPACES: a terminal of two workspaces draws one swatch per holder in that workspace colour in the TERMINALS row, and the row tooltip names both', async ({
+test('ACC-TERM-333-HOLDER-SWATCH, ACC-LISTS-37-TWO-WORKSPACES: a numbered terminal of two workspaces tints its badge with the first holder colour and draws one swatch, the second holder, in the TERMINALS row; the row tooltip names both', async ({
   page
 }) => {
-  const terminal = await startTerminal(page);
+  // no name: the server numbers the terminal, so the number badge carries the first holder's colour
+  const terminal = (await (await page.request.post('/api/terminals')).json())
+    .name;
   const current = fresh('swatch');
   const [a, b] = [`${current}-a`, `${current}-b`];
   await putWorkspace(page, a, layout([`terminal:${terminal}`]));
@@ -412,23 +414,23 @@ test('ACC-TERM-333-HOLDER-SWATCH, ACC-LISTS-37-TWO-WORKSPACES: a terminal of two
     await openSection(page, 'terminals');
     const listed = rowOf(sectionBody(page, 'terminals'), rowLabel(terminal));
     await expect(listed).toBeVisible();
+    // the badge takes the first holder's colour, so the one swatch is the second holder, in its colour
+    await expect(
+      listed.locator('.jp-WorkspaceManager-terminalBadge')
+    ).toHaveClass(new RegExp(`jp-mod-${colours[0]}`));
     const swatches = listed.locator('.jp-WorkspaceManager-holderSwatch');
-    await expect(swatches).toHaveCount(2, UNDER_LOAD);
-    // one swatch per holder, in the model's order, each named by its holder
+    await expect(swatches).toHaveCount(1, UNDER_LOAD);
     expect(
       await swatches.evaluateAll(nodes =>
         nodes.map(n => n.getAttribute('aria-label'))
       )
-    ).toEqual(order);
+    ).toEqual(order.slice(1));
     expect(
       await swatches.evaluateAll(nodes => nodes.map(n => n.title))
-    ).toEqual(order);
-    // each swatch in its holder's colour
-    for (const [i, colour] of colours.entries()) {
-      await expect(swatches.nth(i).locator('rect')).toHaveClass(
-        new RegExp(`jp-WorkspaceManager-swatch jp-mod-${colour}`)
-      );
-    }
+    ).toEqual(order.slice(1));
+    await expect(swatches.nth(0).locator('rect')).toHaveClass(
+      new RegExp(`jp-WorkspaceManager-swatch jp-mod-${colours[1]}`)
+    );
     expect((await listed.getAttribute('title'))!.split('\n').pop()).toBe(
       `Workspaces: ${order.join(', ')}`
     );

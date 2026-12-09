@@ -829,6 +829,14 @@ the sidebar panel, its header and its loads
   - root-cause: 2026-12-07T20:14:55Z @kj nextColour and assignColours in src/model/palette.ts take the colour after the last one given and never check the colour of the card before the new one
   - log: 2026-12-07T20:14:55Z @kj added
   - log: 2026-12-08T12:59:42Z @kj closed: fixed: newWorkspace skips the colour of the card immediately before it in the card order, hidden cards included; rotation otherwise unchanged; reason: long evidence: fix description plus the five proof sources the close bar names
+- [x] `DEF-PANEL-115-BADGE-CHIP` **the holder chip duplicates the terminal badge** - MINOR; in TERMINALS a numbered terminal tints its number badge with the first holder's colour, then draws the same colour again as a chip; that chip adds nothing. Keep chips for the holders after the first; a named terminal has no badge and keeps a chip per holder.
+  - evidence: panel.tsx swatches use held.slice(numbered ? 1 : 0); Jest panel.spec.ts 170 passed; Galata content.spec.ts 31 passed exit 0
+  - test-tags: UNIT, FUNCTIONAL
+  - related: ACC-TERM-333-HOLDER-SWATCH
+  - repro: open TERMINALS with a numbered terminal held by one workspace; the badge tint and the chip show the same colour
+  - log: 2026-12-08T18:19:03Z @kj added
+  - log: 2026-12-08T18:19:31Z @kj edited test-tags added "UNIT, FUNCTIONAL"
+  - log: 2026-12-08T18:33:51Z @kj closed: fixed: the TERMINALS row skips the first holder's swatch for a numbered terminal, whose number badge already carries that holder's colour
 
 ## Functional tests `GALATA`
 
